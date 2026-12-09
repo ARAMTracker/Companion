@@ -1,0 +1,68 @@
+name: Release
+
+# Builds every release from the tagged source, so anyone can see what they download. The exe is attested by GitHub
+# (gh attestation verify ARAMTrackerCompanion.exe -R ARAMTracker/Companion) and its SHA-256 is in the release notes.
+# The update signature is added afterwards on the maintainer's PC with release.ps1 -Tag, because the signing key
+# never goes on GitHub.
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Check the tag matches the version
+        shell: pwsh
+        run: |
+          $project = [xml](Get-Content src/AramTrackerCompanion/AramTrackerCompanion.csproj)
+          $version = $project.Project.PropertyGroup.Version | Where-Object { $_ } | Select-Object -First 1
+          if ("v$version" -ne $env:GITHUB_REF_NAME) {
+            throw "The tag $env:GITHUB_REF_NAME doesn't match version $version in the project file."
+          }
+
+      - name: Test
+        run: dotnet test --configuration Release
+
+      - name: Publish
+        run: dotnet publish src/AramTrackerCompanion -p:PublishProfile=win-x64
+
+      - name: SHA-256
+        id: hash
+        shell: pwsh
+        run: |
+          $sha = (Get-FileHash publish/ARAMTrackerCompanion.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "sha256=$sha" >> $env:GITHUB_OUTPUT
+
+      - name: Attest the build
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: publish/ARAMTrackerCompanion.exe
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: publish/ARAMTrackerCompanion.exe
+          generate_release_notes: true
+          body: |
+            Built by GitHub Actions from this tag's source code.
+
+            **SHA-256** of `ARAMTrackerCompanion.exe`: `${{ steps.hash.outputs.sha256 }}`
+
+            Check that the file was built here: `gh attestation verify ARAMTrackerCompanion.exe -R ARAMTracker/Companion`
+
+            `release.json` holds the update signature. Companions from 1.2.0 only install a file whose signature and SHA-256 match it.

@@ -1,31 +1,44 @@
 <#
 .SYNOPSIS
-    Builds, signs and describes a release of ARAM Tracker Companion.
+    Signs a release of ARAM Tracker Companion that GitHub built.
 
 .DESCRIPTION
-    Runs the tests, publishes the single-file exe to publish\, works out its SHA-256, signs the version and the
-    SHA-256 with the release key, and writes publish\release.json. Attach both files to a GitHub release named
-    v<version>, then use Fetch from GitHub and Publish under Admin, Companion, Releases on the website.
+    Releases are built by GitHub from the tagged source (.github/workflows/release.yml), so anyone can see what they
+    download. This script adds the update signature, which needs the key that stays on this PC:
 
-    The key stays on this PC. It is never committed, uploaded or attached to anything.
+    1. Push a tag like v1.2.0. GitHub tests, builds and publishes ARAMTrackerCompanion.exe on that release.
+    2. Run .\release.ps1 -Tag v1.2.0. It downloads that exe, works out its SHA-256, signs the version and the
+       SHA-256 with the release key, and writes publish\release.json.
+    3. Upload publish\release.json to the same release (with -Upload, if the gh tool is installed).
+    4. On the website: Admin, Companion, Releases, Fetch from GitHub, then Publish.
+
+    Without -Tag it builds on this PC instead, for testing. That exe is not the one GitHub built, so don't publish it.
+
+    The key is never committed, uploaded or attached to anything.
+
+.PARAMETER Tag
+    The GitHub release to sign, like v1.2.0.
 
 .PARAMETER Key
     The private release key. By default companion-signing-key.pem in the website's folder next to this one.
 
 .PARAMETER Upload
-    Also creates the GitHub release with the gh command-line tool, as a draft to check before publishing.
+    With -Tag: also uploads release.json to the release with the gh command-line tool.
 
 .EXAMPLE
-    .\release.ps1
-    .\release.ps1 -Upload
+    .\release.ps1 -Tag v1.2.0
+    .\release.ps1 -Tag v1.2.0 -Upload
 #>
 param(
+    [string] $Tag = '',
     [string] $Key = (Join-Path $PSScriptRoot '..\ARAMTracker\companion-signing-key.pem'),
     [switch] $Upload
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
+
+$Repository = 'ARAMTracker/Companion'
 
 function Find-OpenSsl {
     $found = Get-Command openssl -ErrorAction SilentlyContinue
@@ -53,12 +66,6 @@ if (-not (Test-Path $Key)) {
 }
 
 $openssl = Find-OpenSsl
-$project = [xml](Get-Content 'src\AramTrackerCompanion\AramTrackerCompanion.csproj')
-$version = ($project.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
-
-if ($version -notmatch '^\d+\.\d+\.\d+$') {
-    throw "The version in the project file, '$version', doesn't look like 1.2.0."
-}
 
 # The key must be the one the app checks against, or every companion would refuse this release.
 $builtIn = Get-PemBody ([regex]::Match((Get-Content 'src\AramTrackerCompanion\Updates\UpdateVerifier.cs' -Raw), '(?s)-----BEGIN PUBLIC KEY-----.*?-----END PUBLIC KEY-----').Value)
@@ -68,15 +75,42 @@ if (-not $builtIn -or $builtIn -ne $ours) {
     throw 'This key is not the one built into the app (Updates\UpdateVerifier.cs). Companions would refuse the release.'
 }
 
-Write-Host "Testing $version..."
-dotnet test --configuration Release
-if ($LASTEXITCODE -ne 0) { throw 'The tests failed.' }
-
-Write-Host 'Publishing...'
-dotnet publish src\AramTrackerCompanion -p:PublishProfile=win-x64
-if ($LASTEXITCODE -ne 0) { throw 'Publishing failed.' }
-
+New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot 'publish') | Out-Null
 $exe = Join-Path $PSScriptRoot 'publish\ARAMTrackerCompanion.exe'
+
+if ($Tag) {
+    if ($Tag -notmatch '^v(\d+\.\d+\.\d+)$') {
+        throw "The tag looks like v1.2.0, not '$Tag'."
+    }
+
+    $version = $Matches[1]
+    $url = "https://github.com/$Repository/releases/download/$Tag/ARAMTrackerCompanion.exe"
+
+    Write-Host "Downloading the exe GitHub built for $Tag..."
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    Invoke-WebRequest -Uri $url -OutFile $exe -UseBasicParsing
+
+    if ((Get-Item $exe).Length -lt 1MB) {
+        throw "What came back from $url isn't the companion. Has GitHub finished building $Tag?"
+    }
+}
+else {
+    $project = [xml](Get-Content 'src\AramTrackerCompanion\AramTrackerCompanion.csproj')
+    $version = ($project.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+
+    if ($version -notmatch '^\d+\.\d+\.\d+$') {
+        throw "The version in the project file, '$version', doesn't look like 1.2.0."
+    }
+
+    Write-Warning 'No -Tag, so this builds on this PC, for testing. Releases are built by GitHub: push a tag, then run .\release.ps1 -Tag v<version>.'
+
+    dotnet test --configuration Release
+    if ($LASTEXITCODE -ne 0) { throw 'The tests failed.' }
+
+    dotnet publish src\AramTrackerCompanion -p:PublishProfile=win-x64
+    if ($LASTEXITCODE -ne 0) { throw 'Publishing failed.' }
+}
+
 $sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
 
 # The signed text is exact: no BOM, and \n between the lines, as the app and the website build it.
@@ -99,20 +133,25 @@ $manifest = Join-Path $PSScriptRoot 'publish\release.json'
 Write-Host ''
 Write-Host "Version   $version"
 Write-Host "SHA-256   $sha256"
-Write-Host "Files     $exe"
-Write-Host "          $manifest"
+Write-Host "Signed    $manifest"
+
+if (-not $Tag) {
+    Write-Host ''
+    Write-Host 'Built on this PC for testing. Do not attach these files to a release.'
+    return
+}
 
 if ($Upload) {
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-        throw 'The gh command-line tool is needed for -Upload.'
+        throw 'The gh command-line tool is needed for -Upload. Upload publish\release.json to the release by hand instead.'
     }
 
-    gh release create "v$version" $exe $manifest --title "ARAM Tracker Companion $version" --generate-notes --draft
-    if ($LASTEXITCODE -ne 0) { throw 'Creating the GitHub release failed.' }
+    gh release upload $Tag $manifest --repo $Repository --clobber
+    if ($LASTEXITCODE -ne 0) { throw 'Uploading release.json failed.' }
     Write-Host ''
-    Write-Host "A draft release v$version is on GitHub. Check it and publish it there, then Fetch from GitHub and Publish on the website."
+    Write-Host "release.json is on $Tag. Now Fetch from GitHub and Publish under Admin, Companion, Releases."
 }
 else {
     Write-Host ''
-    Write-Host "Next: make a GitHub release named v$version with both files attached, then Fetch from GitHub and Publish under Admin, Companion, Releases."
+    Write-Host "Next: on https://github.com/$Repository/releases/tag/$Tag press Edit, drop publish\release.json into the files, and save. Then Fetch from GitHub and Publish under Admin, Companion, Releases."
 }

@@ -22,6 +22,14 @@ Requires Windows 10 or 11 (64-bit).
 
 The app then sits in your system tray, and keeps itself up to date (see below). Games you play while it's closed are picked up the next time it runs, as long as they're among your last 20 games and less than 13 days old. Games played on a Riot account you haven't linked yet are kept, and sent once you link it.
 
+## What you download
+
+Every release is built by GitHub from the source code in this repository, never on someone's PC. Each release lists the exe's SHA-256, and GitHub attests that the file was built here from that tag. With the [GitHub CLI](https://cli.github.com/) you can check it yourself:
+
+```
+gh attestation verify ARAMTrackerCompanion.exe -R ARAMTracker/Companion
+```
+
 ## Updates
 
 From version 1.2.0 the companion updates itself. Every half hour it asks ARAM Tracker which version is current. When there's a newer one it downloads it, checks it, and swaps it in at a quiet moment, never during a game or an upload. Your settings, login and waiting games stay where they are. The tray says **Updated to …** when it's done.
