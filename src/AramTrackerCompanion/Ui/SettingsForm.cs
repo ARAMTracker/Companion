@@ -8,7 +8,7 @@ internal sealed class SettingsForm : Form
 {
     public SettingsForm(SettingsService settings, StartupService startup, MatchTrackingService tracking)
     {
-        Theme.Apply(this, "Settings", height: 366);
+        Theme.Apply(this, "Settings", height: 426);
         StartPosition = FormStartPosition.CenterParent;
         MinimizeBox = false;
         ShowInTaskbar = false;
@@ -22,10 +22,16 @@ internal sealed class SettingsForm : Form
             on => settings.Update(s => s.CloseToTray = on),
             Theme.Margin,
             130));
+        Controls.Add(TilePanel.Setting(
+            "Install updates by themselves",
+            settings.Read(s => s.InstallUpdatesAutomatically),
+            on => settings.Update(s => s.InstallUpdatesAutomatically = on),
+            Theme.Margin,
+            190));
 
-        var status = Theme.Text("", Theme.Small, Theme.Muted, Theme.Margin, 250, Theme.ContentWidth, 36);
+        var status = Theme.Text("", Theme.Small, Theme.Muted, Theme.Margin, 310, Theme.ContentWidth, 36);
 
-        var rescan = new PillButton("Check recent games again") { Location = new Point(Theme.Margin, 200) };
+        var rescan = new PillButton("Check recent games again") { Location = new Point(Theme.Margin, 260) };
         rescan.Click += async (_, _) =>
         {
             rescan.Enabled = false;
@@ -40,7 +46,7 @@ internal sealed class SettingsForm : Form
             }
         };
 
-        var openLog = new PillButton("Open the log folder") { Location = new Point(rescan.Right + 8, 200) };
+        var openLog = new PillButton("Open the log folder") { Location = new Point(rescan.Right + 8, 260) };
         openLog.Click += (_, _) => Process.Start(new ProcessStartInfo(AppInfo.DataDirectory) { UseShellExecute = true })?.Dispose();
 
         Controls.Add(rescan);
@@ -48,7 +54,7 @@ internal sealed class SettingsForm : Form
         Controls.Add(status);
         Controls.Add(Theme.Text(
             $"Version {AppInfo.Version}. An independent project, not affiliated with or endorsed by Riot Games.",
-            Theme.Small, Theme.Faint, Theme.Margin, 308, Theme.ContentWidth, 36));
+            Theme.Small, Theme.Faint, Theme.Margin, 368, Theme.ContentWidth, 36));
 
         Theme.FitToDpi(this);
     }

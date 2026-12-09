@@ -11,7 +11,7 @@
 
     <AssemblyName>ARAMTrackerCompanion</AssemblyName>
     <RootNamespace>AramTrackerCompanion</RootNamespace>
-    <Version>1.1.0</Version>
+    <Version>1.2.0</Version>
     <Product>ARAM Tracker Companion</Product>
     <Description>Sends your ARAM Mayhem games to ARAM Tracker.</Description>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>

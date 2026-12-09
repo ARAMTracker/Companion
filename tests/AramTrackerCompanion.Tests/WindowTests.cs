@@ -6,6 +6,7 @@ using AramTrackerCompanion.Api;
 using AramTrackerCompanion.Settings;
 using AramTrackerCompanion.Tracking;
 using AramTrackerCompanion.Ui;
+using AramTrackerCompanion.Updates;
 
 namespace AramTrackerCompanion.Tests;
 
@@ -43,7 +44,14 @@ public class WindowTests
             var website = new Uri("https://example.test/settings?tab=companion");
             var suffix = linked ? "linked" : "new";
 
-            Paint(new MainForm(settings, authentication, tracking, outbox, startup), $"main-{suffix}");
+            using var updates = new UpdateService(api, authentication, settings, () => new HeartbeatRequest("1.2.0", false, 0, 0, null), directory.Path);
+
+            if (linked)
+            {
+                updates.Ready = new ReleaseInfo("1.3.0", "https://github.com/ARAMTracker/Companion/releases/download/v1.3.0/ARAMTrackerCompanion.exe", "", "");
+            }
+
+            Paint(new MainForm(settings, authentication, tracking, outbox, startup, updates), $"main-{suffix}");
             Paint(new SetupForm(authentication, settings, website), $"setup-{suffix}");
             Paint(new LinkForm(authentication, settings, website), $"link-{suffix}");
             Paint(new SettingsForm(settings, startup, tracking), $"settings-{suffix}");
@@ -66,7 +74,7 @@ public class WindowTests
                 graphics.Clear(form.BackColor);
             }
 
-            foreach (Control control in form.Controls.Cast<Control>().Reverse())
+            foreach (Control control in form.Controls.Cast<Control>().Reverse().Where(c => c.Visible))
             {
                 using var part = new Bitmap(control.Width, control.Height);
                 control.DrawToBitmap(part, new Rectangle(Point.Empty, control.Size));

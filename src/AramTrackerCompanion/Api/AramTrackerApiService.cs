@@ -45,6 +45,12 @@ internal sealed class AramTrackerApiService : IDisposable
     public Task<SubmitResponse> SubmitMatchesAsync(string token, IReadOnlyList<MatchSubmission> matches, CancellationToken cancellation) =>
         SendAsync<SubmitResponse>(HttpMethod.Post, "matches", token, new SubmitRequest(matches), cancellation);
 
+    public Task<HeartbeatResponse> HeartbeatAsync(string token, HeartbeatRequest status, CancellationToken cancellation) =>
+        SendAsync<HeartbeatResponse>(HttpMethod.Post, "heartbeat", token, status, cancellation);
+
+    public Task<ReleaseResponse> GetReleaseAsync(CancellationToken cancellation) =>
+        SendAsync<ReleaseResponse>(HttpMethod.Get, "release", null, null, cancellation);
+
     public void Dispose() => _http.Dispose();
 
     internal static Uri ValidateBaseUrl(string baseUrl)

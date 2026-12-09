@@ -10,5 +10,8 @@
   "LastTrackedMatchId": "EUW1_7000000001",
   "LastTrackedAt": "2026-11-11T18:40:00+00:00",
   "LastUploadAt": "2026-11-11T18:40:05+00:00",
-  "LastUploadProblem": null
+  "LastUploadProblem": null,
+  "InstallUpdatesAutomatically": true,
+  "LastSiteContactAt": "2026-11-11T18:40:05+00:00",
+  "FailedUpdateVersion": null
 }

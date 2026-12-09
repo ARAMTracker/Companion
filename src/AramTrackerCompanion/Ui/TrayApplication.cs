@@ -3,12 +3,14 @@ using AramTrackerCompanion.Account;
 using AramTrackerCompanion.Api;
 using AramTrackerCompanion.Settings;
 using AramTrackerCompanion.Tracking;
+using AramTrackerCompanion.Updates;
 
 namespace AramTrackerCompanion.Ui;
 
 internal sealed class TrayApplication : ApplicationContext
 {
     private static readonly TimeSpan ShutdownTimeout = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(30);
 
     private readonly SettingsService _settings;
     private readonly AramTrackerApiService _api;
@@ -17,19 +19,24 @@ internal sealed class TrayApplication : ApplicationContext
     private readonly UploadService _uploads;
     private readonly MatchTrackingService _tracking;
     private readonly StartupService _startup = new();
+    private readonly UpdateService _updates;
+    private readonly System.Windows.Forms.Timer _quietMoment = new() { Interval = 60_000 };
 
     private readonly CancellationTokenSource _shutdown = new();
     private readonly Control _invoker = new();
     private readonly NotifyIcon _trayIcon;
     private readonly ToolStripMenuItem _toggleTrackingItem = new("Pause tracking");
+    private readonly ToolStripMenuItem _updateItem = new("Restart to update") { Visible = false };
     private readonly Task _uploading;
 
     private MainForm? _window;
     private bool _trayHintShown;
     private bool _exiting;
     private bool _pairingFromLink;
+    private bool _installing;
+    private string? _readyAnnounced;
 
-    public TrayApplication(bool startMinimized, InstanceChannel channel, string? pairingCode)
+    public TrayApplication(bool startMinimized, InstanceChannel channel, string? pairingCode, string? updatedFrom = null)
     {
         _ = _invoker.Handle;
 
@@ -40,11 +47,14 @@ internal sealed class TrayApplication : ApplicationContext
         _uploads = new UploadService(_api, _authentication, _outbox, new Outbox(AppInfo.DataDirectory, Outbox.WaitingFile), _settings);
         _tracking = new MatchTrackingService(_settings, _outbox, _uploads);
         _authentication.AccountsAdded += _uploads.ReleaseWaiting;
+        _updates = new UpdateService(_api, _authentication, _settings, CheckInStatus, AppInfo.DataDirectory);
 
         _trayIcon = CreateTrayIcon();
 
         _settings.Changed += RefreshOnUiThread;
         _tracking.StatusChanged += RefreshOnUiThread;
+        _updates.Changed += () => OnUiThread(OnUpdateReady);
+        _quietMoment.Tick += async (_, _) => await InstallUpdateAsync(automatic: true);
         _authentication.Changed += () =>
         {
             _uploads.Wake();
@@ -57,6 +67,7 @@ internal sealed class TrayApplication : ApplicationContext
         LinkProtocol.Register();
 
         _uploading = Task.Run(() => _uploads.RunAsync(_shutdown.Token));
+        _ = Task.Run(() => _updates.RunAsync(_shutdown.Token));
         _ = Task.Run(() => _authentication.VerifyAsync(_shutdown.Token));
 
         if (_settings.Read(s => s.TrackingEnabled))
@@ -65,6 +76,11 @@ internal sealed class TrayApplication : ApplicationContext
         }
 
         Refresh();
+
+        if (updatedFrom is not null)
+        {
+            _trayIcon.ShowBalloonTip(4000, AppInfo.Name, $"Updated to {AppInfo.Version}.", ToolTipIcon.None);
+        }
 
         if (!startMinimized || pairingCode is not null)
         {
@@ -86,6 +102,8 @@ internal sealed class TrayApplication : ApplicationContext
         if (disposing)
         {
             _trayIcon.Dispose();
+            _quietMoment.Dispose();
+            _updates.Dispose();
             _window?.Dispose();
             _invoker.Dispose();
             _api.Dispose();
@@ -112,11 +130,13 @@ internal sealed class TrayApplication : ApplicationContext
     {
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open", null, (_, _) => ShowWindow());
+        menu.Items.Add(_updateItem);
         menu.Items.Add(_toggleTrackingItem);
         menu.Items.Add("Open ARAM Tracker", null, (_, _) => OpenWebsite());
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add("Exit", null, async (_, _) => await ExitAsync());
         _toggleTrackingItem.Click += async (_, _) => await ToggleTrackingAsync();
+        _updateItem.Click += async (_, _) => await InstallUpdateAsync(automatic: false);
 
         var icon = new NotifyIcon
         {
@@ -156,7 +176,8 @@ internal sealed class TrayApplication : ApplicationContext
 
         if (_window is null || _window.IsDisposed)
         {
-            _window = new MainForm(_settings, _authentication, _tracking, _outbox, _startup);
+            _window = new MainForm(_settings, _authentication, _tracking, _outbox, _startup, _updates);
+            _window.UpdateRequested += async () => await InstallUpdateAsync(automatic: false);
             _window.ToggleTrackingRequested += async () => await ToggleTrackingAsync();
             _window.LinkRequested += LinkAccount;
             _window.DisconnectRequested += async () => await DisconnectAsync();
@@ -321,6 +342,7 @@ internal sealed class TrayApplication : ApplicationContext
         using var settings = new SettingsForm(_settings, _startup, _tracking);
         settings.ShowDialog(_window);
         Refresh();
+        OnUpdateReady();
     }
 
     private void OpenWebsite()
@@ -403,6 +425,8 @@ internal sealed class TrayApplication : ApplicationContext
         }
 
         _toggleTrackingItem.Text = _tracking.IsRunning ? "Pause tracking" : "Resume tracking";
+        _updateItem.Visible = _updates.Ready is not null;
+        _updateItem.Text = _updates.Ready is { } ready ? (CanInstallHere() ? $"Restart to update to {ready.Version}" : $"Download {ready.Version}") : "";
 
         var status = _tracking.Status switch
         {
@@ -414,5 +438,161 @@ internal sealed class TrayApplication : ApplicationContext
         _trayIcon.Text = $"{AppInfo.Name}: {status}";
 
         _window?.Render();
+    }
+
+    private HeartbeatRequest CheckInStatus() => new(
+        AppInfo.Version,
+        _tracking.IsClientConnected,
+        _outbox.Count,
+        _uploads.WaitingCount,
+        _updates.LastErrorCode ?? _uploads.LastErrorCode);
+
+    private static bool CanInstallHere() =>
+        Environment.ProcessPath is { } path
+        && path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+        && UpdateInstaller.CanWriteTo(Path.GetDirectoryName(path) ?? "");
+
+    private async void OnUpdateReady()
+    {
+        Refresh();
+
+        if (_updates.Ready is not { } ready)
+        {
+            _quietMoment.Stop();
+            return;
+        }
+
+        if (_settings.Read(s => s.InstallUpdatesAutomatically) && CanInstallHere())
+        {
+            _quietMoment.Start();
+            await InstallUpdateAsync(automatic: true);
+            return;
+        }
+
+        _quietMoment.Stop();
+
+        if (_readyAnnounced != ready.Version)
+        {
+            _readyAnnounced = ready.Version;
+            _trayIcon.ShowBalloonTip(
+                4000,
+                AppInfo.Name,
+                CanInstallHere() ? $"{ready.Version} is ready. Restart to update from the tray menu." : $"{ready.Version} is out. Download it from the tray menu.",
+                ToolTipIcon.None);
+        }
+    }
+
+    // Swaps the exe, starts the new one and waits for it to say it runs. If it doesn't, the old one goes back.
+    private async Task InstallUpdateAsync(bool automatic)
+    {
+        if (_installing || _exiting || _updates.Ready is not { } ready || _updates.ReadyFile is not { } file)
+        {
+            return;
+        }
+
+        if (!CanInstallHere())
+        {
+            if (!automatic)
+            {
+                OpenUrl(ready.Url);
+            }
+
+            return;
+        }
+
+        if (_tracking.IsBusy || _uploads.IsSending)
+        {
+            if (!automatic)
+            {
+                MessageBox.Show(_window, "A game is being played or sent. The update waits until it's done.", AppInfo.Name, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+
+            return;
+        }
+
+        _installing = true;
+        _quietMoment.Stop();
+        var exe = Environment.ProcessPath!;
+
+        try
+        {
+            UpdateInstaller.Swap(exe, file, ready.Sha256);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            Log.Error("The update could not be put in place", exception, ("version", ready.Version));
+            Failed(ready.Version);
+            return;
+        }
+
+        var channel = $"ARAMTrackerCompanion.Update.{Guid.NewGuid():N}";
+        var started = InstanceChannel.WaitForMessageAsync(channel, StartTimeout);
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false };
+        start.ArgumentList.Add(StartupService.MinimizedArgument);
+        start.ArgumentList.Add(UpdateInstaller.UpdatedFromArgument + AppInfo.Version);
+        start.ArgumentList.Add(UpdateInstaller.ChannelArgument + channel);
+
+        // Started away from the window's thread, because Windows can stop it with a message box of its own. The wait
+        // for "started" ends on time either way.
+        var launch = Task.Run(() => Process.Start(start));
+
+        if (await started == UpdateInstaller.StartedMessage)
+        {
+            Log.Info("Handing over to the update", ("version", ready.Version));
+            (await launch)?.Dispose();
+            await ExitAsync();
+            return;
+        }
+
+        Log.Warn("The update didn't start in time, going back", ("version", ready.Version));
+        Process? process = null;
+
+        try
+        {
+            process = launch.IsCompletedSuccessfully ? launch.Result : null;
+
+            if (launch.Exception is { } failure)
+            {
+                Log.Error("The updated companion could not be started", failure.GetBaseException(), ("version", ready.Version));
+            }
+
+            if (process is { HasExited: false })
+            {
+                process.Kill();
+                process.WaitForExit(5000);
+            }
+
+            UpdateInstaller.Restore(exe);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            Log.Error("Going back after a failed update failed", exception);
+        }
+        finally
+        {
+            process?.Dispose();
+        }
+
+        Failed(ready.Version);
+    }
+
+    private void Failed(string version)
+    {
+        _installing = false;
+        _settings.Update(s => s.FailedUpdateVersion = version);
+        _updates.LastErrorCode = "update_failed";
+        _updates.Forget();
+    }
+
+    private static void OpenUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+        }
+        catch (Exception exception) when (exception is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+            Log.Error("The browser could not be opened", exception);
+        }
     }
 }

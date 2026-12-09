@@ -2,6 +2,7 @@ using System.Globalization;
 using AramTrackerCompanion.Account;
 using AramTrackerCompanion.Settings;
 using AramTrackerCompanion.Tracking;
+using AramTrackerCompanion.Updates;
 
 namespace AramTrackerCompanion.Ui;
 
@@ -15,6 +16,7 @@ internal sealed class MainForm : Form
     private readonly MatchTrackingService _tracking;
     private readonly Outbox _outbox;
     private readonly StartupService _startup;
+    private readonly UpdateService _updates;
 
     private readonly Label _headline = Theme.Text("", Theme.Headline, Theme.Ink, Theme.Margin - 3, 78, Theme.ContentWidth + 6, 38);
     private readonly Label _subline = Theme.Text("", Theme.Headline, Theme.Faint, Theme.Margin - 3, 114, Theme.ContentWidth + 6, 38);
@@ -28,14 +30,16 @@ internal sealed class MainForm : Form
     private readonly PillButton _toggleTracking = new("Resume tracking", primary: true);
     private readonly PillButton _toggleAccount = new("Disconnect account");
     private readonly PillButton _openSettings = new("Settings");
+    private readonly PillButton _update = new("Restart to update", primary: true) { Visible = false };
 
-    public MainForm(SettingsService settings, AuthenticationService authentication, MatchTrackingService tracking, Outbox outbox, StartupService startup)
+    public MainForm(SettingsService settings, AuthenticationService authentication, MatchTrackingService tracking, Outbox outbox, StartupService startup, UpdateService updates)
     {
         _settings = settings;
         _authentication = authentication;
         _tracking = tracking;
         _outbox = outbox;
         _startup = startup;
+        _updates = updates;
 
         Theme.Apply(this, AppInfo.Name, height: 566);
         Theme.AddBrand(this);
@@ -45,13 +49,18 @@ internal sealed class MainForm : Form
         _toggleTracking.Click += (_, _) => ToggleTrackingRequested?.Invoke();
         _toggleAccount.Click += (_, _) => (_authentication.IsLinked ? DisconnectRequested : LinkRequested)?.Invoke();
         _openSettings.Click += (_, _) => SettingsRequested?.Invoke();
+        _update.Click += (_, _) => UpdateRequested?.Invoke();
 
         const int ButtonTop = 504;
         _toggleTracking.Location = new Point(Theme.Margin, ButtonTop);
         _toggleAccount.Location = new Point(_toggleTracking.Right + 8, ButtonTop);
         _openSettings.Location = new Point(Theme.Margin + Theme.ContentWidth - _openSettings.Width, ButtonTop);
+        _update.Top = 26;
 
-        Controls.AddRange([_headline, _subline, _league, _server, _account, _lastMatch, _lastUpload, _startWithWindows, _problem, _toggleTracking, _toggleAccount, _openSettings]);
+        Controls.AddRange([_headline, _subline, _league, _server, _account, _lastMatch, _lastUpload, _startWithWindows, _problem, _toggleTracking, _toggleAccount, _openSettings, _update]);
+
+        // Above the brand, which spans the top of the window.
+        _update.BringToFront();
 
         Render();
         Theme.FitToDpi(this);
@@ -64,6 +73,8 @@ internal sealed class MainForm : Form
     public event Action? DisconnectRequested;
 
     public event Action? SettingsRequested;
+
+    public event Action? UpdateRequested;
 
     public void Render()
     {
@@ -123,6 +134,11 @@ internal sealed class MainForm : Form
         _toggleTracking.FitWidth();
         _toggleAccount.FitWidth();
         _toggleAccount.Left = _toggleTracking.Right + (int)(8 * Theme.ScaleOf(this));
+
+        _update.Visible = _updates.Ready is not null;
+        _update.Text = _updates.Ready is { } ready ? $"Update to {ready.Version}" : "";
+        _update.FitWidth();
+        _update.Left = _openSettings.Right - _update.Width;
     }
 
     private static (string Headline, string Subline) Headline(bool linked, LeagueClientStatus status, int pending)

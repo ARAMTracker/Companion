@@ -41,6 +41,28 @@ internal sealed class InstanceChannel : IDisposable
 
     public void Listen(Action<string> onMessage) => _ = Task.Run(() => ListenAsync(_pipeName, onMessage, _cancellation.Token));
 
+    // One message on a pipe of its own, or null if none comes in time. An update uses it to hear the new version start.
+    public static async Task<string?> WaitForMessageAsync(string pipeName, TimeSpan timeout)
+    {
+        using var deadline = new CancellationTokenSource(timeout);
+
+        try
+        {
+            await using var pipe = new NamedPipeServerStream(
+                pipeName, PipeDirection.In, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+
+            await pipe.WaitForConnectionAsync(deadline.Token);
+
+            using var reader = new StreamReader(pipe);
+            var message = await reader.ReadLineAsync(deadline.Token);
+            return message is { Length: > 0 and <= MaxMessageLength } ? message : null;
+        }
+        catch (Exception exception) when (exception is IOException or OperationCanceledException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     public void Dispose()
     {
         _cancellation.Cancel();

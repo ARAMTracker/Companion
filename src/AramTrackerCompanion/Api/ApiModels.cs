@@ -15,6 +15,15 @@ internal sealed record LinkedPlayer(string? GameName, string? TagLine, string? R
     public string RiotId => string.IsNullOrEmpty(TagLine) ? GameName ?? "" : $"{GameName}#{TagLine}";
 }
 
+internal sealed record HeartbeatRequest(string AppVersion, bool ClientConnected, int Outbox, int Waiting, string? LastError);
+
+internal sealed record HeartbeatResponse(InstallationInfo? Installation, ReleaseInfo? Release);
+
+internal sealed record ReleaseResponse(ReleaseInfo? Release);
+
+// What the website offers to update to. Nothing in it is trusted until UpdateVerifier has checked the file.
+internal sealed record ReleaseInfo(string Version, string Url, string Sha256, string Signature, string? Notes = null, bool Rollback = false);
+
 internal sealed record SubmitRequest(IReadOnlyList<MatchSubmission> Matches);
 
 internal sealed record SubmitResponse(List<MatchResult>? Results);

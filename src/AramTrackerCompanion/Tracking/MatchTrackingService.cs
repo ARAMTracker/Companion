@@ -50,6 +50,7 @@ internal sealed class MatchTrackingService
     private Task _running = Task.CompletedTask;
     private LeagueClientService? _client;
     private (long GameId, long? QueueId)? _liveGame;
+    private int _capturing;
 
     public MatchTrackingService(SettingsService settings, Outbox outbox, UploadService uploads)
     {
@@ -63,6 +64,11 @@ internal sealed class MatchTrackingService
     public LeagueClientStatus Status { get; private set; } = LeagueClientStatus.TrackingPaused;
 
     public bool IsRunning => _cancellation is not null;
+
+    public bool IsClientConnected => Status is LeagueClientStatus.Connected or LeagueClientStatus.InGame;
+
+    // A game is being played or read, so this is no moment to restart.
+    public bool IsBusy => Status == LeagueClientStatus.InGame || Volatile.Read(ref _capturing) > 0;
 
     public void Start()
     {
@@ -305,6 +311,8 @@ internal sealed class MatchTrackingService
 
     private async Task CaptureAsync(LeagueClientService client, long gameId, CancellationToken cancellation)
     {
+        Interlocked.Increment(ref _capturing);
+
         try
         {
             foreach (var delay in CaptureDelays)
@@ -325,6 +333,10 @@ internal sealed class MatchTrackingService
         catch (Exception exception)
         {
             Log.Error("Capturing a finished game failed", exception, ("gameId", gameId));
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _capturing);
         }
     }
 

@@ -25,6 +25,8 @@ internal sealed class UploadService
     private readonly SettingsService _settings;
     private readonly SemaphoreSlim _wake = new(0, 1);
     private int _failures;
+    private int _sending;
+    private volatile string? _lastErrorCode;
 
     public UploadService(AramTrackerApiService api, AuthenticationService authentication, Outbox outbox, Outbox waiting, SettingsService settings)
     {
@@ -34,6 +36,13 @@ internal sealed class UploadService
         _waiting = waiting;
         _settings = settings;
     }
+
+    public bool IsSending => Volatile.Read(ref _sending) > 0;
+
+    public int WaitingCount => _waiting.Count;
+
+    // The last upload problem as a short code for the check-in, or null once an upload works again.
+    public string? LastErrorCode => _lastErrorCode;
 
     public void ReleaseWaiting()
     {
@@ -87,6 +96,20 @@ internal sealed class UploadService
 
     internal async Task<TimeSpan?> FlushAsync(CancellationToken cancellation)
     {
+        Interlocked.Increment(ref _sending);
+
+        try
+        {
+            return await SendAllAsync(cancellation);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _sending);
+        }
+    }
+
+    private async Task<TimeSpan?> SendAllAsync(CancellationToken cancellation)
+    {
         DropExpired();
 
         while (_authentication.Token is { } token && _outbox.Peek(AramTrackerApiService.MaxMatchesPerRequest) is { Count: > 0 } batch)
@@ -99,11 +122,13 @@ internal sealed class UploadService
             }
             catch (ApiException exception) when (exception.Failure == ApiFailure.Unauthorized)
             {
+                _lastErrorCode = ErrorCode(exception.Failure);
                 _authentication.ReportUnauthorized();
                 return null;
             }
             catch (ApiException exception) when (exception.IsTransient)
             {
+                _lastErrorCode = ErrorCode(exception.Failure);
                 _authentication.ReportServerStatus(exception.Failure == ApiFailure.RateLimited ? ServerStatus.Online : ServerStatus.Unreachable);
                 var delay = exception.RetryAfter ?? NextRetryDelay();
                 Log.Warn("Upload failed, will retry", ("reason", exception.Message), ("retryInSeconds", (int)delay.TotalSeconds), ("pending", _outbox.Count));
@@ -111,6 +136,7 @@ internal sealed class UploadService
             }
             catch (ApiException exception) when (exception.IsFinalRefusal)
             {
+                _lastErrorCode = ErrorCode(exception.Failure);
                 // 400, 413 or 422: the website judged the request, so resending can't help.
                 Log.Warn("Upload refused, dropping the batch", ("reason", exception.Message), ("status", exception.StatusCode), ("matches", string.Join(',', batch.Select(m => m.MatchId))));
                 _outbox.Remove(batch.Select(m => m.MatchId));
@@ -120,6 +146,7 @@ internal sealed class UploadService
             catch (ApiException exception)
             {
                 // Other refusals can come from the host, such as its firewall or a deploy.
+                _lastErrorCode = ErrorCode(exception.Failure);
                 var delay = NextRetryDelay();
                 Log.Warn("Upload refused, keeping the games", ("reason", exception.Message), ("status", exception.StatusCode), ("retryInSeconds", (int)delay.TotalSeconds), ("pending", _outbox.Count));
                 _settings.Update(s => s.LastUploadProblem = exception.Message);
@@ -127,6 +154,7 @@ internal sealed class UploadService
             }
 
             _authentication.ReportServerStatus(ServerStatus.Online);
+            _lastErrorCode = null;
 
             if (!Apply(batch, response))
             {
@@ -215,6 +243,15 @@ internal sealed class UploadService
             Log.Info("Match expired before it could be sent", ("matchId", matchId));
         }
     }
+
+    internal static string ErrorCode(ApiFailure failure) => failure switch
+    {
+        ApiFailure.Network => "network",
+        ApiFailure.Server => "server",
+        ApiFailure.RateLimited => "rate_limited",
+        ApiFailure.Unauthorized => "unauthorized",
+        _ => "refused",
+    };
 
     private TimeSpan NextRetryDelay()
     {
