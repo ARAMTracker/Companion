@@ -19,6 +19,7 @@
     <ProjectReference Include="..\..\src\AramTrackerCompanion\AramTrackerCompanion.csproj" />
     <Using Include="Xunit" />
     <None Update="Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Fixtures\*.jpg" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

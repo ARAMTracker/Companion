@@ -12,7 +12,7 @@ namespace AramTrackerCompanion.Tests;
 public sealed class UpdateTests : IDisposable
 {
     private const string BaseUrl = "https://example.test/api/v1/companion";
-    private const string FileUrl = "https://github.com/ARAMTracker/Companion/releases/download/v1.3.0/ARAMTrackerCompanion.exe";
+    private const string FileUrl = "https://aramtracker.com/companion/releases/1.3.0/ARAMTrackerCompanion.exe";
 
     private static readonly byte[] NewExe = Encoding.UTF8.GetBytes("the new companion");
 
@@ -49,14 +49,39 @@ public sealed class UpdateTests : IDisposable
     }
 
     [Theory]
-    [InlineData("https://github.com/ARAMTracker/Companion/releases/download/v1/x.exe", true)]
-    [InlineData("https://release-assets.githubusercontent.com/x", true)]
     [InlineData("https://aramtracker.com/companion.exe", true)]
-    [InlineData("http://github.com/x.exe", false)]
-    [InlineData("https://github.com.evil.example/x.exe", false)]
+    [InlineData("http://aramtracker.com/companion.exe", false)]
+    [InlineData("https://aramtracker.com.evil.example/x.exe", false)]
+    [InlineData("https://github.com/ARAMTracker/Companion/releases/download/v1/x.exe", false)]
+    [InlineData("https://release-assets.githubusercontent.com/x", false)]
     [InlineData("https://example.com/x.exe", false)]
     public void Downloads_come_only_from_known_hosts_over_https(string url, bool allowed) =>
         Assert.Equal(allowed, UpdateVerifier.IsAllowedUrl(new Uri(url)));
+
+    // winget starts a portable app through a link: the exe to update and start with Windows is the file it points at.
+    // Making a link may need Windows' developer mode, so that part is only checked where it can be made.
+    [Fact]
+    public void The_exe_started_through_a_link_is_the_file_it_points_at()
+    {
+        var exe = Path.Combine(_directory.Path, "ARAMTrackerCompanion.exe");
+        File.WriteAllText(exe, "exe");
+
+        Assert.Null(AppInfo.ResolveExe(null));
+        Assert.Equal(exe, AppInfo.ResolveExe(exe));
+
+        var link = Path.Combine(_directory.Path, "aramtracker-companion.exe");
+
+        try
+        {
+            File.CreateSymbolicLink(link, exe);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return;
+        }
+
+        Assert.Equal(exe, AppInfo.ResolveExe(link));
+    }
 
     [Theory]
     [InlineData("1.3.0", false, "1.2.0", true)]
@@ -120,6 +145,22 @@ public sealed class UpdateTests : IDisposable
     }
 
     [Fact]
+    public async Task A_beta_testers_check_in_says_so_and_the_app_remembers_it()
+    {
+        var release = Signed("1.9.2", NewExe);
+        var handler = new StubHandler((request, _) =>
+            request.RequestUri!.AbsolutePath == "/api/v1/companion/heartbeat"
+                ? StubHandler.Json(HttpStatusCode.OK, JsonSerializer.Serialize(new HeartbeatResponse(new InstallationInfo(1, "PC"), release, "beta"), AramTrackerApiService.Json))
+                : new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(NewExe), RequestMessage = request });
+        using var updates = Service(handler, currentVersion: "1.9.1");
+
+        await updates.CheckAsync(CancellationToken.None);
+
+        Assert.True(new SettingsService(_directory.Path).Read(s => s.BetaTester));
+        Assert.Equal("1.9.2", updates.Ready?.Version);
+    }
+
+    [Fact]
     public async Task The_check_in_carries_the_status_and_no_more()
     {
         var release = Signed("1.3.0", NewExe);
@@ -135,36 +176,6 @@ public sealed class UpdateTests : IDisposable
             ["app_version", "client_connected", "outbox", "waiting"],
             body.RootElement.EnumerateObject().Select(p => p.Name));
         Assert.Equal(1, body.RootElement.GetProperty("outbox").GetInt32());
-    }
-
-    [Fact]
-    public async Task After_a_day_without_the_website_GitHub_is_asked()
-    {
-        var release = Signed("1.3.0", NewExe);
-        var manifest = JsonSerializer.Serialize(new { version = "1.3.0", sha256 = release.Sha256, signature = release.Signature });
-        var handler = new StubHandler((request, _) => request.RequestUri!.Host switch
-        {
-            "example.test" => new HttpResponseMessage(HttpStatusCode.BadGateway),
-            "api.github.com" => StubHandler.Json(HttpStatusCode.OK, $$"""
-                {"assets":[{"name":"ARAMTrackerCompanion.exe","browser_download_url":"{{FileUrl}}"},
-                           {"name":"release.json","browser_download_url":"https://github.com/ARAMTracker/Companion/releases/download/v1.3.0/release.json"}]}
-                """),
-            _ when request.RequestUri.AbsolutePath.EndsWith("release.json", StringComparison.Ordinal) => StubHandler.Json(HttpStatusCode.OK, manifest),
-            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(NewExe), RequestMessage = request },
-        });
-
-        new SettingsService(_directory.Path).Update(s => s.LastSiteContactAt = DateTimeOffset.UtcNow.AddHours(-2));
-        using (var recent = Service(handler, currentVersion: "1.2.0"))
-        {
-            await recent.CheckAsync(CancellationToken.None);
-            Assert.Null(recent.Ready);
-        }
-
-        new SettingsService(_directory.Path).Update(s => s.LastSiteContactAt = DateTimeOffset.UtcNow.AddDays(-2));
-        using var silent = Service(handler, currentVersion: "1.2.0");
-        await silent.CheckAsync(CancellationToken.None);
-
-        Assert.Equal("1.3.0", silent.Ready?.Version);
     }
 
     [Fact]

@@ -6,10 +6,23 @@ namespace AramTrackerCompanion.Tests;
 
 public class MatchMapperTests
 {
+    // Mayhem and ARAM, as a website that takes both says at the check-in.
+    private static readonly int[] Sent = [2400, 450];
+
+    [Fact]
+    public void An_aram_game_is_mapped_only_when_the_website_takes_them()
+    {
+        var game = Fixtures.MayhemGameNode();
+        game["queueId"] = 450;
+
+        Assert.Equal(450, MatchMapper.Map(Fixtures.ToElement(game), Sent).Match!.QueueId);
+        Assert.Equal(MapOutcome.NotTracked, MatchMapper.Map(Fixtures.ToElement(game), [2400]).Outcome);
+    }
+
     [Fact]
     public void Maps_a_finished_mayhem_game()
     {
-        var result = MatchMapper.Map(Fixtures.MayhemGame());
+        var result = MatchMapper.Map(Fixtures.MayhemGame(), Sent);
 
         Assert.Equal(MapOutcome.Mapped, result.Outcome);
         var match = result.Match!;
@@ -44,7 +57,7 @@ public class MatchMapperTests
     [Fact]
     public void Serialises_to_the_website_contract()
     {
-        var match = MatchMapper.Map(Fixtures.MayhemGame()).Match!;
+        var match = MatchMapper.Map(Fixtures.MayhemGame(), Sent).Match!;
 
         using var document = JsonDocument.Parse(JsonSerializer.Serialize(new SubmitRequest([match]), AramTrackerApiService.Json));
         var sent = document.RootElement.GetProperty("matches")[0];
@@ -65,7 +78,7 @@ public class MatchMapperTests
     [Fact]
     public void Extra_stats_use_the_website_column_names()
     {
-        var stats = MatchMapper.Map(Fixtures.MayhemGame()).Match!.Participants[0].Stats!;
+        var stats = MatchMapper.Map(Fixtures.MayhemGame(), Sent).Match!.Participants[0].Stats!;
 
         // Website columns.
         Assert.Equal(2, stats["double_kills"]);
@@ -95,7 +108,7 @@ public class MatchMapperTests
         var game = Fixtures.MayhemGameNode();
         game["participants"]![0]!["stats"]!.AsObject().Remove("firstBloodKill");
 
-        var stats = MatchMapper.Map(Fixtures.ToElement(game)).Match!.Participants[0].Stats!;
+        var stats = MatchMapper.Map(Fixtures.ToElement(game), Sent).Match!.Participants[0].Stats!;
 
         Assert.False(stats.ContainsKey("first_blood"));
     }
@@ -110,21 +123,20 @@ public class MatchMapperTests
         stats["playerAugment8"] = 3333;
         stats["playerAugment9"] = 4444;
 
-        var player = MatchMapper.Map(Fixtures.ToElement(game)).Match!.Participants[0];
+        var player = MatchMapper.Map(Fixtures.ToElement(game), Sent).Match!.Participants[0];
 
         Assert.Equal([2010, 1092, 1225, 1402, 1058, 1111, 2222, 3333], player.Augments);
     }
 
     [Theory]
-    [InlineData(450)]
     [InlineData(2300)]
     [InlineData(420)]
-    public void Other_queues_are_not_mayhem(int queueId)
+    public void Other_modes_are_not_sent(int queueId)
     {
         var game = Fixtures.MayhemGameNode();
         game["queueId"] = queueId;
 
-        Assert.Equal(MapOutcome.NotMayhem, MatchMapper.Map(Fixtures.ToElement(game)).Outcome);
+        Assert.Equal(MapOutcome.NotTracked, MatchMapper.Map(Fixtures.ToElement(game), Sent).Outcome);
     }
 
     [Fact]
@@ -133,7 +145,7 @@ public class MatchMapperTests
         var game = Fixtures.MayhemGameNode();
         game["endOfGameResult"] = "Abort_AntiCheatExit";
 
-        Assert.Equal(MapOutcome.Unusable, MatchMapper.Map(Fixtures.ToElement(game)).Outcome);
+        Assert.Equal(MapOutcome.Unusable, MatchMapper.Map(Fixtures.ToElement(game), Sent).Outcome);
     }
 
     [Fact]
@@ -142,7 +154,7 @@ public class MatchMapperTests
         var game = Fixtures.MayhemGameNode();
         game["participants"]![3]!.AsObject().Remove("stats");
 
-        Assert.Equal(MapOutcome.Incomplete, MatchMapper.Map(Fixtures.ToElement(game)).Outcome);
+        Assert.Equal(MapOutcome.Incomplete, MatchMapper.Map(Fixtures.ToElement(game), Sent).Outcome);
     }
 
     [Fact]
@@ -151,7 +163,7 @@ public class MatchMapperTests
         var game = Fixtures.MayhemGameNode();
         game["participantIdentities"]!.AsArray().Clear();
 
-        Assert.Equal(MapOutcome.Incomplete, MatchMapper.Map(Fixtures.ToElement(game)).Outcome);
+        Assert.Equal(MapOutcome.Incomplete, MatchMapper.Map(Fixtures.ToElement(game), Sent).Outcome);
     }
 
     [Fact]
@@ -160,7 +172,7 @@ public class MatchMapperTests
         var game = Fixtures.MayhemGameNode();
         game["participantIdentities"]![9]!["player"]!["puuid"] = "00000000-0000-0000-0000-000000000000";
 
-        Assert.Equal(MapOutcome.Unusable, MatchMapper.Map(Fixtures.ToElement(game)).Outcome);
+        Assert.Equal(MapOutcome.Unusable, MatchMapper.Map(Fixtures.ToElement(game), Sent).Outcome);
     }
 
     [Fact]
@@ -175,7 +187,7 @@ public class MatchMapperTests
             stats.Remove($"playerAugment{slot}");
         }
 
-        var player = MatchMapper.Map(Fixtures.ToElement(game)).Match!.Participants[0];
+        var player = MatchMapper.Map(Fixtures.ToElement(game), Sent).Match!.Participants[0];
 
         Assert.Null(player.GoldEarned);
         Assert.Null(player.ChampionLevel);
@@ -191,7 +203,7 @@ public class MatchMapperTests
             participant!["stats"]!.AsObject().Remove("win");
         }
 
-        var match = MatchMapper.Map(Fixtures.ToElement(game)).Match!;
+        var match = MatchMapper.Map(Fixtures.ToElement(game), Sent).Match!;
 
         Assert.All(match.Participants, p => Assert.Equal(p.TeamId == 100, p.Win));
     }
@@ -201,6 +213,35 @@ public class MatchMapperTests
     {
         using var document = JsonDocument.Parse("""{"queueId": 2400, "participants": "nope", "teams": 5, "gameId": "x"}""");
 
-        Assert.Equal(MapOutcome.Incomplete, MatchMapper.Map(document.RootElement).Outcome);
+        Assert.Equal(MapOutcome.Incomplete, MatchMapper.Map(document.RootElement, Sent).Outcome);
+    }
+
+    [Fact]
+    public void An_aram_games_rune_page_goes_along_and_mayhem_has_none()
+    {
+        var game = Fixtures.MayhemGameNode();
+        game["queueId"] = 450;
+        var stats = game["participants"]![0]!["stats"]!;
+        stats["perkPrimaryStyle"] = 8200;
+        stats["perkSubStyle"] = 8300;
+        int[] perks = [8229, 8226, 8210, 8237, 8345, 8347];
+
+        for (var i = 0; i < perks.Length; i++)
+        {
+            stats[$"perk{i}"] = perks[i];
+        }
+
+        var aram = MatchMapper.Map(Fixtures.ToElement(game), Sent).Match!;
+        var runes = aram.Participants[0].Runes!;
+
+        Assert.Equal((8200, 8300), (runes.Primary, runes.Sub));
+        Assert.Equal([8229, 8226, 8210, 8237], runes.Perks);
+        Assert.Equal([8345, 8347], runes.SubPerks);
+        Assert.Contains("\"sub_perks\":[8345,8347]", JsonSerializer.Serialize(aram.Participants[0], new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower }));
+
+        // Mayhem has no rune pages: every perk is 0, and even a client that said otherwise sends none.
+        Assert.All(MatchMapper.Map(Fixtures.MayhemGame(), Sent).Match!.Participants, p => Assert.Null(p.Runes));
+        game["queueId"] = 2400;
+        Assert.All(MatchMapper.Map(Fixtures.ToElement(game), Sent).Match!.Participants, p => Assert.Null(p.Runes));
     }
 }

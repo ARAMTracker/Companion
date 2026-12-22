@@ -1,7 +1,4 @@
-using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
-using System.Text.Json;
 using AramTrackerCompanion.Account;
 using AramTrackerCompanion.Api;
 using AramTrackerCompanion.Settings;
@@ -14,11 +11,6 @@ internal sealed class UpdateService : IDisposable
 {
     public static readonly TimeSpan CheckInterval = TimeSpan.FromMinutes(30);
     public const long MaxDownloadBytes = 200L * 1024 * 1024;
-    public const string ExeAsset = "ARAMTrackerCompanion.exe";
-    public const string ManifestAsset = "release.json";
-    public const string GitHubLatest = "https://api.github.com/repos/ARAMTracker/Companion/releases/latest";
-
-    private static readonly TimeSpan SiteSilenceBeforeGitHub = TimeSpan.FromDays(1);
 
     private readonly AramTrackerApiService _api;
     private readonly AuthenticationService _authentication;
@@ -48,7 +40,9 @@ internal sealed class UpdateService : IDisposable
         _directory = Path.Combine(dataDirectory, "updates");
         _currentVersion = currentVersion ?? AppInfo.Version;
         _publicKey = publicKey;
-        _http = handler is null ? new HttpClient() : new HttpClient(handler);
+        // The exe isn't compressed (Properties/PublishProfiles/win-x64.pubxml), so the website can send it gzipped, about
+        // 40 % of its size: asked for here, and unpacked before it's hashed and counted against MaxDownloadBytes.
+        _http = new HttpClient(handler ?? new SocketsHttpHandler { AutomaticDecompression = System.Net.DecompressionMethods.All });
         _http.Timeout = TimeSpan.FromMinutes(10);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd(AppInfo.UserAgent);
     }
@@ -129,7 +123,8 @@ internal sealed class UpdateService : IDisposable
         Changed?.Invoke();
     }
 
-    // The heartbeat when paired, the release endpoint when not, and GitHub when the website has been silent a day.
+    // The heartbeat when paired, the release endpoint when not. Releases are only on the website: when it doesn't
+    // answer, the next check asks again.
     private async Task<ReleaseInfo?> AskWebsiteAsync(CancellationToken cancellation)
     {
         try
@@ -138,7 +133,21 @@ internal sealed class UpdateService : IDisposable
 
             if (_authentication.Token is { } token)
             {
-                release = (await _api.HeartbeatAsync(token, _status(), cancellation)).Release;
+                var answer = await _api.HeartbeatAsync(token, _status(), cancellation);
+                release = answer.Release;
+                var beta = answer.Channel == "beta";
+
+                var accepts = answer.Accepts is { Count: > 0 } queues ? queues : [2400];
+
+                if (_settings.Read(s => s.BetaTester != beta || !s.AcceptedQueues.SequenceEqual(accepts)))
+                {
+                    _settings.Update(s =>
+                    {
+                        s.BetaTester = beta;
+                        s.AcceptedQueues = accepts;
+                    });
+                }
+
                 _authentication.ReportServerStatus(ServerStatus.Online);
             }
             else
@@ -157,64 +166,6 @@ internal sealed class UpdateService : IDisposable
         catch (ApiException exception)
         {
             Log.Warn("The website could not be asked for updates", ("reason", exception.Message));
-        }
-
-        var lastContact = _settings.Read(s => s.LastSiteContactAt);
-
-        if (lastContact is not null && DateTimeOffset.UtcNow - lastContact < SiteSilenceBeforeGitHub)
-        {
-            return null;
-        }
-
-        return await AskGitHubAsync(cancellation);
-    }
-
-    internal async Task<ReleaseInfo?> AskGitHubAsync(CancellationToken cancellation)
-    {
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, GitHubLatest);
-            request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            timeout.CancelAfter(TimeSpan.FromSeconds(20));
-
-            using var response = await _http.SendAsync(request, timeout.Token);
-
-            if (!response.IsSuccessStatusCode)
-            {
-                return null;
-            }
-
-            using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync(timeout.Token));
-            string? exe = null;
-            string? manifest = null;
-
-            foreach (var asset in document.RootElement.GetProperty("assets").EnumerateArray())
-            {
-                var name = asset.GetProperty("name").GetString();
-                var url = asset.GetProperty("browser_download_url").GetString();
-                exe = name == ExeAsset ? url : exe;
-                manifest = name == ManifestAsset ? url : manifest;
-            }
-
-            if (exe is null || manifest is null || !UpdateVerifier.IsAllowedUrl(new Uri(manifest)))
-            {
-                return null;
-            }
-
-            using var signed = await _http.GetAsync(manifest, timeout.Token);
-            var body = await signed.Content.ReadFromJsonAsync<SignedManifest>(AramTrackerApiService.Json, timeout.Token);
-
-            return body is null ? null : new ReleaseInfo(body.Version.TrimStart('v', 'V'), exe, body.Sha256, body.Signature);
-        }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException or KeyNotFoundException or InvalidOperationException or OperationCanceledException or UriFormatException)
-        {
-            if (cancellation.IsCancellationRequested)
-            {
-                throw;
-            }
-
-            Log.Warn("GitHub could not be asked for updates", ("reason", exception.Message));
             return null;
         }
     }
@@ -329,6 +280,4 @@ internal sealed class UpdateService : IDisposable
         {
         }
     }
-
-    private sealed record SignedManifest(string Version, string Sha256, string Signature);
 }

@@ -13,5 +13,12 @@
   "LastUploadProblem": null,
   "InstallUpdatesAutomatically": true,
   "LastSiteContactAt": "2026-11-11T18:40:05+00:00",
-  "FailedUpdateVersion": null
+  "FailedUpdateVersion": null,
+  "AcceptedQueues": [2400, 450],
+  "OpenOnChampSelect": true,
+  "DockBesideClient": true,
+  "HideInGame": false,
+  "Motion": true,
+  "NotifyGames": true,
+  "NotifyNews": true
 }

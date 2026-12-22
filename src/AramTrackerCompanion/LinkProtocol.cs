@@ -19,7 +19,7 @@ internal static partial class LinkProtocol
             key.SetValue("URL Protocol", "");
 
             using var command = key.CreateSubKey(@"shell\open\command");
-            command.SetValue("", $"\"{Environment.ProcessPath}\" \"%1\"");
+            command.SetValue("", $"\"{AppInfo.ExePath}\" \"%1\"");
         }
         catch (Exception exception) when (exception is UnauthorizedAccessException or System.Security.SecurityException or IOException)
         {

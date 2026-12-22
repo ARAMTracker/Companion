@@ -7,12 +7,15 @@ using System.Text.Json;
 
 namespace AramTrackerCompanion.Lcu;
 
+// One event from the client's socket. Data is the payload, or Undefined when there was none.
+internal sealed record LeagueEvent(string Name, string Uri, string EventType, JsonElement Data);
+
 internal sealed class LeagueClientService : IDisposable
 {
     private const string PhaseEvent = "OnJsonApiEvent_lol-gameflow_v1_gameflow-phase";
     private const int WampSubscribe = 5;
     private const int WampEvent = 8;
-    private const int MaxMessageBytes = 1024 * 1024;
+    private const int MaxMessageBytes = 4 * 1024 * 1024;
 
     private readonly LeagueClientConnection _connection;
     private readonly HttpClient _http;
@@ -55,7 +58,24 @@ internal sealed class LeagueClientService : IDisposable
     public Task<JsonElement?> GetGameAsync(long gameId, CancellationToken cancellation) =>
         GetAsync($"lol-match-history/v1/games/{gameId}", cancellation);
 
-    public async Task ListenForPhaseChangesAsync(Func<string, Task> onPhase, CancellationToken cancellation)
+    // The game's timeline: what everyone did, minute by minute, with their skill points and purchases.
+    public Task<JsonElement?> GetTimelineAsync(long gameId, CancellationToken cancellation) =>
+        GetAsync($"lol-match-history/v1/game-timelines/{gameId}", cancellation);
+
+    // Any read the app needs. Only GET: the companion changes nothing in the client.
+    public Task<JsonElement?> ReadAsync(string path, CancellationToken cancellation) => GetAsync(path.TrimStart('/'), cancellation);
+
+    public Task ListenForPhaseChangesAsync(Func<string, Task> onPhase, CancellationToken cancellation) =>
+        ListenAsync([PhaseEvent], async frame =>
+        {
+            if (frame.Data.ValueKind == JsonValueKind.String && frame.Data.GetString() is { } phase)
+            {
+                await onPhase(phase);
+            }
+        }, cancellation);
+
+    // Subscribes to the named events and hands each one over until the client closes the socket.
+    public async Task ListenAsync(IReadOnlyCollection<string> events, Func<LeagueEvent, Task> onEvent, CancellationToken cancellation)
     {
         using var socket = new ClientWebSocket();
         socket.Options.RemoteCertificateValidationCallback = AcceptLocalCertificate;
@@ -64,10 +84,13 @@ internal sealed class LeagueClientService : IDisposable
 
         await socket.ConnectAsync(new Uri($"wss://127.0.0.1:{_connection.Port}/"), cancellation);
 
-        var subscribe = JsonSerializer.SerializeToUtf8Bytes(new object[] { WampSubscribe, PhaseEvent });
-        await socket.SendAsync(subscribe, WebSocketMessageType.Text, endOfMessage: true, cancellation);
+        foreach (var name in events)
+        {
+            var subscribe = JsonSerializer.SerializeToUtf8Bytes(new object[] { WampSubscribe, name });
+            await socket.SendAsync(subscribe, WebSocketMessageType.Text, endOfMessage: true, cancellation);
+        }
 
-        var buffer = new byte[8 * 1024];
+        var buffer = new byte[16 * 1024];
         using var message = new MemoryStream();
 
         while (socket.State == WebSocketState.Open)
@@ -91,20 +114,23 @@ internal sealed class LeagueClientService : IDisposable
                 continue;
             }
 
-            var phase = ReadPhase(message.GetBuffer().AsMemory(0, (int)message.Length));
+            var frame = ReadEvent(message.GetBuffer().AsMemory(0, (int)message.Length));
             message.SetLength(0);
 
-            if (phase is not null)
+            if (frame is not null)
             {
-                await onPhase(phase);
+                await onEvent(frame);
             }
         }
     }
 
     public void Dispose() => _http.Dispose();
 
+    internal static string? ReadPhase(ReadOnlyMemory<byte> frame) =>
+        ReadEvent(frame) is { Data.ValueKind: JsonValueKind.String } phase ? phase.Data.GetString() : null;
+
     // [8, eventName, {data, eventType, uri}]
-    internal static string? ReadPhase(ReadOnlyMemory<byte> frame)
+    internal static LeagueEvent? ReadEvent(ReadOnlyMemory<byte> frame)
     {
         if (frame.IsEmpty)
         {
@@ -120,14 +146,18 @@ internal sealed class LeagueClientService : IDisposable
                 || root.GetArrayLength() < 3
                 || root[0].ValueKind != JsonValueKind.Number
                 || root[0].GetInt32() != WampEvent
-                || root[2].ValueKind != JsonValueKind.Object
-                || !root[2].TryGetProperty("data", out var data)
-                || data.ValueKind != JsonValueKind.String)
+                || root[1].ValueKind != JsonValueKind.String
+                || root[2].ValueKind != JsonValueKind.Object)
             {
                 return null;
             }
 
-            return data.GetString();
+            var body = root[2];
+            return new LeagueEvent(
+                root[1].GetString() ?? "",
+                body.TryGetProperty("uri", out var uri) && uri.ValueKind == JsonValueKind.String ? uri.GetString() ?? "" : "",
+                body.TryGetProperty("eventType", out var type) && type.ValueKind == JsonValueKind.String ? type.GetString() ?? "" : "",
+                body.TryGetProperty("data", out var data) ? data.Clone() : default);
         }
         catch (JsonException)
         {

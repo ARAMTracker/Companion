@@ -7,26 +7,26 @@ internal sealed class InstanceChannel : IDisposable
 {
     public const string ShowWindowMessage = "show";
 
-    private const string DefaultPipeName = "ARAMTrackerCompanion.Instance";
+    private static readonly string DefaultPipeName = "ARAMTrackerCompanion.Instance" + AppInfo.InstanceSuffix;
     private const int MaxMessageLength = 512;
     private const int AnyProcess = -1;
 
     private readonly CancellationTokenSource _cancellation = new();
     private readonly string _pipeName;
 
-    public InstanceChannel(string pipeName = DefaultPipeName)
+    public InstanceChannel(string? pipeName = null)
     {
-        _pipeName = pipeName;
+        _pipeName = pipeName ?? DefaultPipeName;
     }
 
-    public static bool TrySend(string message, string pipeName = DefaultPipeName)
+    public static bool TrySend(string message, string? pipeName = null)
     {
         try
         {
             // Allows the running instance to take focus from the browser.
             AllowSetForegroundWindow(AnyProcess);
 
-            using var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
+            using var pipe = new NamedPipeClientStream(".", pipeName ?? DefaultPipeName, PipeDirection.Out, PipeOptions.CurrentUserOnly);
             pipe.Connect(2000);
 
             using var writer = new StreamWriter(pipe);
@@ -63,11 +63,8 @@ internal sealed class InstanceChannel : IDisposable
         }
     }
 
-    public void Dispose()
-    {
-        _cancellation.Cancel();
-        _cancellation.Dispose();
-    }
+    // Cancelled, never disposed: the pipe still waiting for a second launch hears it on another thread, after this.
+    public void Dispose() => _cancellation.Cancel();
 
     [DllImport("user32.dll")]
     private static extern bool AllowSetForegroundWindow(int processId);

@@ -50,5 +50,5 @@ internal sealed class StartupService
         }
     }
 
-    private static string Command() => $"\"{Environment.ProcessPath}\" {MinimizedArgument}";
+    private static string Command() => $"\"{AppInfo.ExePath}\" {MinimizedArgument}";
 }

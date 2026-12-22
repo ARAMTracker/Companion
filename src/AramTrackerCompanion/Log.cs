@@ -19,6 +19,27 @@ internal static class Log
     public static void Error(string message, Exception exception, params (string Key, object? Value)[] fields) =>
         Write("ERROR", message, [.. fields, ("error", $"{exception.GetType().Name}: {exception.Message}")]);
 
+    // The end of the log, for a problem report. The player's Windows name is taken out of the paths in it.
+    public static string Tail(int bytes)
+    {
+        try
+        {
+            lock (Gate)
+            {
+                using var file = new FileStream(FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                file.Seek(Math.Max(0, file.Length - bytes), SeekOrigin.Begin);
+                using var reader = new StreamReader(file, Encoding.UTF8);
+                var text = reader.ReadToEnd();
+                var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                return home.Length > 3 ? text.Replace(home, "~", StringComparison.OrdinalIgnoreCase) : text;
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            return "";
+        }
+    }
+
     private static void Write(string level, string message, (string Key, object? Value)[] fields)
     {
         var line = new StringBuilder()

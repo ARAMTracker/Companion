@@ -78,6 +78,14 @@ internal sealed class Outbox
         }
     }
 
+    public bool Contains(string matchId)
+    {
+        lock (_gate)
+        {
+            return _matches.Any(m => m.MatchId == matchId);
+        }
+    }
+
     public IReadOnlyList<MatchSubmission> Peek(int count)
     {
         lock (_gate)

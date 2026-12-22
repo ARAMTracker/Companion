@@ -11,11 +11,19 @@
 
     <AssemblyName>ARAMTrackerCompanion</AssemblyName>
     <RootNamespace>AramTrackerCompanion</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>2.0.0</Version>
+    <!-- What Windows shows under the file's Properties, Details, and what SmartScreen and Defender read as who made it. -->
     <Product>ARAM Tracker Companion</Product>
-    <Description>Sends your ARAM Mayhem games to ARAM Tracker.</Description>
+    <AssemblyTitle>ARAM Tracker Companion</AssemblyTitle>
+    <Company>ARAM Tracker</Company>
+    <Authors>ARAM Tracker</Authors>
+    <Copyright>Copyright © 2026 ARAM Tracker</Copyright>
+    <NeutralLanguage>en</NeutralLanguage>
+    <!-- Runs as the user, never asks for administrator rights, and says which Windows it was made for. -->
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Description>ARAM and ARAM Mayhem beside the League client: who to pick, what your next game counts for, what each game scored, and your games sent to ARAM Tracker.</Description>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <ApplicationHighDpiMode>SystemAware</ApplicationHighDpiMode>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <ApplicationVisualStyles>true</ApplicationVisualStyles>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
 
@@ -23,10 +31,38 @@
     <SelfContained>false</SelfContained>
     <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Only the exe is published: not the WebView2 package's XML documentation. -->
+    <AllowedReferenceRelatedFileExtensions>.pdb</AllowedReferenceRelatedFileExtensions>
   </PropertyGroup>
+
+  <!-- Dev/ is for finding things out: in Debug builds, and in the ones dev.ps1 makes. A release hasn't got it. -->
+  <PropertyGroup Condition="'$(DevBuild)' == '' and '$(Configuration)' == 'Debug'">
+    <DevBuild>true</DevBuild>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(DevBuild)' != 'true'">
+    <Compile Remove="Dev\**" />
+  </ItemGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="AramTrackerCompanion.Tests" />
+  </ItemGroup>
+
+  <!-- The window is a WebView2 page, Microsoft's Edge runtime that Windows 10 and 11 already have. -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
+  </ItemGroup>
+
+  <!-- The package adds its WPF control to every .NET app. This is a WinForms app, and that DLL only clashes with WindowsBase. -->
+  <Target Name="DropWebView2Wpf" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference)" Condition="'%(Filename)' == 'Microsoft.Web.WebView2.Wpf'" />
+    </ItemGroup>
+  </Target>
+
+  <!-- The page's files, built into the exe and served by App/WebPage. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Web\**\*" LogicalName="web/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

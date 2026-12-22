@@ -215,6 +215,24 @@ public class UploadAndStorageTests
     }
 
     [Fact]
+    public async Task A_file_another_program_holds_for_a_moment_is_still_written()
+    {
+        using var directory = new TempDirectory();
+        var path = Path.Combine(directory.Path, "settings.json");
+        File.WriteAllText(path, "before");
+
+        // As an antivirus scan does: the file is held, and let go of a moment later.
+        var held = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        var letGo = Task.Delay(60).ContinueWith(_ => held.Dispose(), TaskScheduler.Default);
+
+        AramTrackerCompanion.Settings.AtomicFile.WriteAllText(path, "after");
+        await letGo;
+
+        Assert.Equal("after", File.ReadAllText(path));
+        Assert.False(File.Exists(path + ".tmp"));
+    }
+
+    [Fact]
     public void Start_with_windows_can_be_turned_on_and_off_cleanly()
     {
         var valueName = $"ARAMTrackerCompanion.Test.{Guid.NewGuid():N}";
@@ -247,7 +265,7 @@ public class UploadAndStorageTests
         var game = Fixtures.MayhemGameNode();
         game["gameId"] = long.Parse(matchId.Split('_')[1]);
         game["gameCreation"] = (started ?? DateTimeOffset.UtcNow.AddHours(-1)).ToUnixTimeMilliseconds();
-        return MatchMapper.Map(Fixtures.ToElement(game)).Match!;
+        return MatchMapper.Map(Fixtures.ToElement(game), [2400]).Match!;
     }
 
     private static List<string> SentIds(string? body)

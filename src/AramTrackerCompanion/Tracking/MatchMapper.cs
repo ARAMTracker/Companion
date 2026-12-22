@@ -1,13 +1,14 @@
 using System.Globalization;
 using System.Text.Json;
 using AramTrackerCompanion.Api;
+using AramTrackerCompanion.Game;
 
 namespace AramTrackerCompanion.Tracking;
 
 internal enum MapOutcome
 {
     Mapped,
-    NotMayhem,
+    NotTracked,
     Incomplete,
     Unusable,
 }
@@ -16,8 +17,6 @@ internal readonly record struct MapResult(MapOutcome Outcome, MatchSubmission? M
 
 internal static class MatchMapper
 {
-    public const int MayhemQueueId = 2400;
-
     private const string CompletedResult = "GameComplete";
 
     // Website limits.
@@ -78,7 +77,16 @@ internal static class MatchMapper
         ("firstInhibitorAssist", "first_inhibitor_assist"),
     ];
 
-    public static bool IsMayhem(JsonElement game) => Long(game, "queueId") == MayhemQueueId;
+    public static bool IsFrom(JsonElement game, IReadOnlyCollection<int> queues) => Long(game, "queueId") is { } queueId && queues.Any(queue => queue == queueId);
+
+    public static long? GameId(JsonElement game) => Long(game, "gameId");
+
+    // Each player's puuid by their participant id in the game.
+    public static Dictionary<long, string> Puuids(JsonElement game) =>
+        Identities(game)
+            .Select(identity => (identity.Key, Puuid: String(identity.Value, "puuid")))
+            .Where(identity => !string.IsNullOrEmpty(identity.Puuid))
+            .ToDictionary(identity => identity.Key, identity => identity.Puuid!);
 
     public static string? MatchId(JsonElement game)
     {
@@ -90,16 +98,17 @@ internal static class MatchMapper
             : $"{platform.ToUpperInvariant()}_{gameId.Value.ToString(CultureInfo.InvariantCulture)}";
     }
 
-    public static MapResult Map(JsonElement game)
+    // Queues are the ones the website takes (the check-in says which).
+    public static MapResult Map(JsonElement game, IReadOnlyCollection<int> queues)
     {
         if (game.ValueKind != JsonValueKind.Object)
         {
             return new(MapOutcome.Incomplete, Reason: "the game is not an object");
         }
 
-        if (!IsMayhem(game))
+        if (!IsFrom(game, queues))
         {
-            return new(MapOutcome.NotMayhem);
+            return new(MapOutcome.NotTracked);
         }
 
         if (String(game, "endOfGameResult") is { } result && result != CompletedResult)
@@ -124,6 +133,8 @@ internal static class MatchMapper
         var winningTeam = WinningTeam(game);
         var identities = Identities(game);
         var participants = new List<ParticipantSubmission>();
+        // Mayhem has no rune pages: whatever the client says, none goes with its games.
+        var withRunes = Long(game, "queueId") != Queues.Mayhem;
 
         foreach (var participant in Array(game, "participants"))
         {
@@ -133,7 +144,7 @@ internal static class MatchMapper
                 return new(MapOutcome.Incomplete, Reason: "a player has no identity");
             }
 
-            var mapped = MapParticipant(participant, player, winningTeam, out var reason, out var unusable);
+            var mapped = MapParticipant(participant, player, winningTeam, withRunes, out var reason, out var unusable);
             if (mapped is null)
             {
                 return new(unusable ? MapOutcome.Unusable : MapOutcome.Incomplete, Reason: reason);
@@ -150,7 +161,7 @@ internal static class MatchMapper
         return new(MapOutcome.Mapped, new MatchSubmission
         {
             MatchId = matchId,
-            QueueId = MayhemQueueId,
+            QueueId = (int)Long(game, "queueId")!.Value,
             GameVersion = String(game, "gameVersion"),
             GameStart = start.Value,
             GameDuration = (int)duration.Value,
@@ -159,7 +170,7 @@ internal static class MatchMapper
         });
     }
 
-    private static ParticipantSubmission? MapParticipant(JsonElement participant, JsonElement player, int? winningTeam, out string? reason, out bool unusable)
+    private static ParticipantSubmission? MapParticipant(JsonElement participant, JsonElement player, int? winningTeam, bool withRunes, out string? reason, out bool unusable)
     {
         reason = null;
         unusable = false;
@@ -240,7 +251,21 @@ internal static class MatchMapper
             Spell2Id = (int?)Long(participant, "spell2Id"),
             Augments = augments.Count == 0 ? null : augments,
             Stats = extras.Count == 0 ? null : extras,
+            Runes = withRunes ? Runes(stats) : null,
         };
+    }
+
+    // The rune page as the client's match history has it: the two trees and their six runes, the keystone first. It has
+    // no stat shards. In Mayhem, which has no rune pages, every one of them is 0, so there's none to send.
+    internal static RuneSubmission? Runes(JsonElement stats)
+    {
+        var primary = (int)(Long(stats, "perkPrimaryStyle") ?? 0);
+        var sub = (int)(Long(stats, "perkSubStyle") ?? 0);
+        var perks = Enumerable.Range(0, 6).Select(i => (int)(Long(stats, $"perk{i}") ?? 0)).ToList();
+
+        return primary > 0 && sub > 0 && primary != sub && perks.All(p => p > 0)
+            ? new RuneSubmission(primary, perks[..4], sub, perks[4..])
+            : null;
     }
 
     private static int? WinningTeam(JsonElement game)

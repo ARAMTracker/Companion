@@ -41,6 +41,9 @@ internal sealed class UploadService
 
     public int WaitingCount => _waiting.Count;
 
+    // Kept until the account it was played on is linked.
+    public bool IsHeld(string matchId) => _waiting.Contains(matchId);
+
     // The last upload problem as a short code for the check-in, or null once an upload works again.
     public string? LastErrorCode => _lastErrorCode;
 

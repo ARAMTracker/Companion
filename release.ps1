@@ -1,38 +1,48 @@
-<#
+﻿<#
 .SYNOPSIS
-    Signs a release of ARAM Tracker Companion that GitHub built.
+    Signs a release of ARAM Tracker Companion for the website to offer.
 
 .DESCRIPTION
-    Releases are built by GitHub from the tagged source (.github/workflows/release.yml), so anyone can see what they
-    download. This script adds the update signature, which needs the key that stays on this PC:
+    Releases for everyone are built by GitHub Actions from a tagged commit (.github/workflows/release.yml), so anyone
+    can see what was built from what, and Windows code-signs them there once signing is set up (docs/releasing.md).
+    GitHub doesn't publish them: the website does. This script adds the update signature, which needs the key that
+    stays on this PC:
 
-    1. Push a tag like v1.2.0. GitHub tests, builds and publishes ARAMTrackerCompanion.exe on that release.
-    2. Run .\release.ps1 -Tag v1.2.0. It downloads that exe, works out its SHA-256, signs the version and the
-       SHA-256 with the release key, and writes publish\release.json.
-    3. Upload publish\release.json to the same release (with -Upload, if the gh tool is installed).
-    4. On the website: Admin, Companion, Releases, Fetch from GitHub, then Publish.
+    1. Push a tag like v2.1.0. GitHub Actions tests, builds and attests the exe, and keeps it on the run as an artifact.
+    2. Download the artifact from the run (Actions, the run for the tag, Artifacts) and unzip it.
+    3. Run .\release.ps1 -Exe <the unzipped ARAMTrackerCompanion.exe>. It checks the file, works out its SHA-256,
+       signs the version and the SHA-256 with the release key, and writes publish\release.json beside a copy of the exe.
+    4. On the website: Admin, Companion, Releases, Upload a release, with both files.
 
-    Without -Tag it builds on this PC instead, for testing. That exe is not the one GitHub built, so don't publish it.
+    Without -Exe it builds on this PC instead. That's for testing, and for beta testers: with -Version 2.0.1 it builds
+    and signs that version. It isn't code-signed for Windows, so players see Windows' warning.
 
     The key is never committed, uploaded or attached to anything.
 
-.PARAMETER Tag
-    The GitHub release to sign, like v1.2.0.
+.PARAMETER Exe
+    The exe GitHub Actions built, downloaded from its run. Its version is read from the file.
 
 .PARAMETER Key
     The private release key. By default companion-signing-key.pem in the website's folder next to this one.
 
-.PARAMETER Upload
-    With -Tag: also uploads release.json to the release with the gh command-line tool.
+.PARAMETER Version
+    Without -Exe: the version to build and sign, like 2.0.1, instead of the project file's. With -Exe: the version the
+    file must be, as a check. A beta tester's companion only moves up, so each beta needs a higher number, and the
+    release for everyone after it a higher one still.
+
+.PARAMETER OutDir
+    Where the exe and release.json go, inside this folder. By default publish; another folder lets a build run while
+    the last one is open.
 
 .EXAMPLE
-    .\release.ps1 -Tag v1.2.0
-    .\release.ps1 -Tag v1.2.0 -Upload
+    .\release.ps1 -Exe ~\Downloads\ARAMTrackerCompanion-v2.1.0\ARAMTrackerCompanion.exe
+    .\release.ps1 -Version 2.0.1
 #>
 param(
-    [string] $Tag = '',
+    [string] $Exe = '',
+    [string] $Version = '',
     [string] $Key = (Join-Path $PSScriptRoot '..\ARAMTracker\companion-signing-key.pem'),
-    [switch] $Upload
+    [string] $OutDir = 'publish'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -75,43 +85,64 @@ if (-not $builtIn -or $builtIn -ne $ours) {
     throw 'This key is not the one built into the app (Updates\UpdateVerifier.cs). Companions would refuse the release.'
 }
 
-New-Item -ItemType Directory -Force (Join-Path $PSScriptRoot 'publish') | Out-Null
-$exe = Join-Path $PSScriptRoot 'publish\ARAMTrackerCompanion.exe'
+$out = Join-Path $PSScriptRoot $OutDir
+New-Item -ItemType Directory -Force $out | Out-Null
+$released = Join-Path $out 'ARAMTrackerCompanion.exe'
 
-if ($Tag) {
-    if ($Tag -notmatch '^v(\d+\.\d+\.\d+)$') {
-        throw "The tag looks like v1.2.0, not '$Tag'."
+if ($Exe) {
+    if (-not (Test-Path $Exe -PathType Leaf)) {
+        throw "There's no file at $Exe. Download the artifact from the run on https://github.com/$Repository/actions and unzip it."
     }
 
-    $version = $Matches[1]
-    $url = "https://github.com/$Repository/releases/download/$Tag/ARAMTrackerCompanion.exe"
+    $info = (Get-Item $Exe).VersionInfo
+    if ($info.ProductName -ne 'ARAM Tracker Companion' -or (Get-Item $Exe).Length -lt 1MB) {
+        throw "$Exe isn't the companion."
+    }
 
-    Write-Host "Downloading the exe GitHub built for $Tag..."
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $url -OutFile $exe -UseBasicParsing
+    $version = ($info.ProductVersion -split '[+-]')[0]
+    if ($version -notmatch '^\d+\.\d+\.\d+$') {
+        throw "The file says it's version '$($info.ProductVersion)', which doesn't look like 2.1.0."
+    }
+    if ($Version -and $Version -ne $version) {
+        throw "The file is version $version, not $Version."
+    }
 
-    if ((Get-Item $exe).Length -lt 1MB) {
-        throw "What came back from $url isn't the companion. Has GitHub finished building $Tag?"
+    # Signed for Windows by the workflow once signing is set up. Without it, players see Windows' warning: it's said,
+    # not refused, until there is signing.
+    $authenticode = Get-AuthenticodeSignature $Exe
+    if ($authenticode.Status -eq 'Valid') {
+        Write-Host "Code-signed by $($authenticode.SignerCertificate.Subject)"
+    }
+    else {
+        Write-Warning "The exe isn't code-signed for Windows ($($authenticode.Status)), so SmartScreen and Edge will warn players. See docs\releasing.md."
+    }
+
+    if ((Resolve-Path $Exe).Path -ne $released) {
+        Copy-Item $Exe $released -Force
     }
 }
 else {
     $project = [xml](Get-Content 'src\AramTrackerCompanion\AramTrackerCompanion.csproj')
-    $version = ($project.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version
+    $version = if ($Version) { $Version } else { ($project.Project.PropertyGroup | Where-Object { $_.Version } | Select-Object -First 1).Version }
 
     if ($version -notmatch '^\d+\.\d+\.\d+$') {
         throw "The version in the project file, '$version', doesn't look like 1.2.0."
     }
 
-    Write-Warning 'No -Tag, so this builds on this PC, for testing. Releases are built by GitHub: push a tag, then run .\release.ps1 -Tag v<version>.'
+    Write-Warning "No -Exe, so this builds $version on this PC, for testing or beta testers. Releases for everyone are built by GitHub Actions: push a tag, then run .\release.ps1 -Exe with the exe from its run."
 
     dotnet test --configuration Release
     if ($LASTEXITCODE -ne 0) { throw 'The tests failed.' }
 
-    dotnet publish src\AramTrackerCompanion -p:PublishProfile=win-x64
+    dotnet publish src\AramTrackerCompanion -p:PublishProfile=win-x64 "-p:Version=$version" "-p:PublishDir=$out/"
     if ($LASTEXITCODE -ne 0) { throw 'Publishing failed.' }
+
+    # A development build records games (Dev\GameRecorder). It must never be signed.
+    $built = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'src\AramTrackerCompanion\bin\Release\net10.0-windows\win-x64\ARAMTrackerCompanion.dll'), [Text.Encoding]::GetEncoding(28591))
+    if ($built.Contains('GameRecorder')) { throw 'This build has the development recorder in it. Delete the obj and bin folders and try again.' }
 }
 
-$sha256 = (Get-FileHash $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+$sha256 = (Get-FileHash $released -Algorithm SHA256).Hash.ToLowerInvariant()
 
 # The signed text is exact: no BOM, and \n between the lines, as the app and the website build it.
 $message = Join-Path $env:TEMP "companion-release-$version.txt"
@@ -127,7 +158,7 @@ finally {
     Remove-Item $message, $signatureFile -ErrorAction SilentlyContinue
 }
 
-$manifest = Join-Path $PSScriptRoot 'publish\release.json'
+$manifest = Join-Path $out 'release.json'
 [IO.File]::WriteAllText($manifest, (@{ version = $version; sha256 = $sha256; signature = $signature; file = 'ARAMTrackerCompanion.exe' } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
 
 Write-Host ''
@@ -135,23 +166,76 @@ Write-Host "Version   $version"
 Write-Host "SHA-256   $sha256"
 Write-Host "Signed    $manifest"
 
-if (-not $Tag) {
-    Write-Host ''
-    Write-Host 'Built on this PC for testing. Do not attach these files to a release.'
-    return
+# For a release for everyone: the winget manifests, so it can be installed with "winget install ARAMTracker.Companion"
+# once Microsoft has taken them (docs\releasing.md). They point at the file where the website's upload puts it.
+if ($Exe) {
+    $winget = Join-Path $out "winget\$version"
+    New-Item -ItemType Directory -Force $winget | Out-Null
+    $schema = '1.9.0'
+    $utf8 = New-Object Text.UTF8Encoding $false
+    $files = @{
+        'ARAMTracker.Companion.yaml' = @"
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.version.$schema.schema.json
+PackageIdentifier: ARAMTracker.Companion
+PackageVersion: $version
+DefaultLocale: en-US
+ManifestType: version
+ManifestVersion: $schema
+"@
+        'ARAMTracker.Companion.installer.yaml' = @"
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.installer.$schema.schema.json
+PackageIdentifier: ARAMTracker.Companion
+PackageVersion: $version
+MinimumOSVersion: 10.0.17763.0
+InstallerType: portable
+Commands:
+- aramtracker-companion
+ReleaseDate: $((Get-Date).ToString('yyyy-MM-dd'))
+Installers:
+- Architecture: x64
+  InstallerUrl: https://aramtracker.com/downloads/companion/$version/ARAMTrackerCompanion.exe
+  InstallerSha256: $($sha256.ToUpperInvariant())
+ManifestType: installer
+ManifestVersion: $schema
+"@
+        'ARAMTracker.Companion.locale.en-US.yaml' = @"
+# yaml-language-server: `$schema=https://aka.ms/winget-manifest.defaultLocale.$schema.schema.json
+PackageIdentifier: ARAMTracker.Companion
+PackageVersion: $version
+PackageLocale: en-US
+Publisher: ARAM Tracker
+PublisherUrl: https://aramtracker.com/
+PrivacyUrl: https://aramtracker.com/privacy
+PackageName: ARAM Tracker Companion
+PackageUrl: https://aramtracker.com/
+License: Freeware
+Copyright: Copyright (c) 2026 ARAM Tracker
+ShortDescription: Sends your ARAM and ARAM Mayhem games to ARAM Tracker, with builds and your month beside the League client.
+Description: |-
+  ARAM Tracker Companion sits in the tray while you play League of Legends' ARAM and ARAM Mayhem. It sends your finished
+  games to ARAM Tracker, shows builds and augments in champion select, and what each game scored. It only reads from the
+  League client and changes nothing in it. A minimal mode only sends games, for players with other League apps.
+Moniker: aramtracker
+Tags:
+- league-of-legends
+- aram
+- tracker
+- stats
+ManifestType: defaultLocale
+ManifestVersion: $schema
+"@
+    }
+    foreach ($name in $files.Keys) {
+        [IO.File]::WriteAllText((Join-Path $winget $name), ($files[$name] -replace "`r`n", "`n") + "`n", $utf8)
+    }
 }
 
-if ($Upload) {
-    if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
-        throw 'The gh command-line tool is needed for -Upload. Upload publish\release.json to the release by hand instead.'
-    }
-
-    gh release upload $Tag $manifest --repo $Repository --clobber
-    if ($LASTEXITCODE -ne 0) { throw 'Uploading release.json failed.' }
-    Write-Host ''
-    Write-Host "release.json is on $Tag. Now Fetch from GitHub and Publish under Admin, Companion, Releases."
+Write-Host ''
+if ($Exe) {
+    Write-Host "Next: on the website, Admin, Companion, Releases, Upload a release, with $released and $manifest."
+    Write-Host 'Then send the exe to Microsoft as a software developer (docs\releasing.md), so Defender knows it.'
+    Write-Host "Once it's live on the website: submit $winget to winget (docs\releasing.md)."
 }
 else {
-    Write-Host ''
-    Write-Host "Next: on https://github.com/$Repository/releases/tag/$Tag press Edit, drop publish\release.json into the files, and save. Then Fetch from GitHub and Publish under Admin, Companion, Releases."
+    Write-Host 'Built on this PC, for testing or beta testers: upload it on the website as a beta, not for everyone.'
 }

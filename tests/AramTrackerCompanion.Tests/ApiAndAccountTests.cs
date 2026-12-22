@@ -16,6 +16,19 @@ public class ApiAndAccountTests
         """;
 
     [Fact]
+    public void A_guide_augment_carries_its_rating_and_an_older_site_answer_still_reads()
+    {
+        var rated = JsonSerializer.Deserialize<GuideAugment>(
+            """{"id":2132,"name":"Warlock Juicebox","rarity":"gold","games":41,"rating":4}""", AramTrackerApiService.Json)!;
+        var older = JsonSerializer.Deserialize<GuideAugment>(
+            """{"id":2132,"name":"Warlock Juicebox","rarity":"gold","games":41,"wins":25,"win_rate":61.0}""", AramTrackerApiService.Json)!;
+
+        Assert.Equal(4, rated.Rating);
+        Assert.Equal(41, older.Games);
+        Assert.Null(older.Rating);
+    }
+
+    [Fact]
     public async Task Pairing_stores_an_encrypted_token_and_the_linked_accounts()
     {
         using var directory = new TempDirectory();
@@ -175,5 +188,40 @@ public class ApiAndAccountTests
     public void Allows_plain_http_only_for_a_local_development_server()
     {
         Assert.Equal("http://localhost:8000/api/v1/companion/", AramTrackerApiService.ValidateBaseUrl("http://localhost:8000/api/v1/companion").AbsoluteUri);
+    }
+
+    [Fact]
+    public async Task The_websites_build_guide_comes_through_with_its_places_and_boots()
+    {
+        const string Guide = """
+            {"champion_id": 99, "queue_id": 450, "patch": "16.24", "patch_name": "26.24", "patches": ["16.24", "16.23"], "patch_names": ["26.24", "26.23"],
+             "games": 203, "win_rate": 52.2, "builds": [], "items": [], "spells": [], "runes": [], "augments": [], "url": null, "styles": [],
+             "sets": [{"key": "ap", "label": "AP", "games": 180, "share": 100.0, "win_rate": 52.2,
+               "core": {"games": 112, "share": 62.2, "win_rate": 53.6},
+               "places": [{"place": 1, "kind": "core", "core": true, "games": 150, "options": [{"id": 6653, "name": "Liandry's Torment", "icon": null, "games": 112, "share": 74.7, "win_rate": 53.6}, {"id": 6655, "name": "Luden's Companion", "icon": null, "games": 27, "share": 18.0, "win_rate": null}]},
+                          {"place": 2, "kind": "boots", "core": false, "games": 150, "options": [{"id": 3020, "name": "Sorcerer's Shoes", "icon": null, "games": 120, "share": 80.0, "win_rate": null}], "also": [3006, 3158]}],
+               "items": [{"id": 6653, "name": "Liandry's Torment", "icon": null}],
+               "runes": {"primary": {"id": 8200, "name": "Sorcery", "icon": null}, "perks": [{"id": 8229, "name": "Arcane Comet", "icon": null}], "sub": {"id": 8300, "name": "Inspiration", "icon": null}, "sub_perks": [], "shards": [], "games": 30, "share": 61.5, "win_rate": null},
+               "augments": [{"id": 2132, "name": "Warlock Juicebox", "icon": null, "rarity": "gold", "games": 64, "items": [{"id": 3116, "name": "Rylai's Crystal Scepter", "icon": null, "games": 31, "share": 48.4, "usual": 14.2}]}]}],
+             "boots": [{"id": 3020, "name": "Sorcerer's Shoes", "icon": null, "games": 131, "share": 64.5, "win_rate": 54.1}],
+             "situations": [{"key": "healing", "label": "Lots of healing", "games": 47, "items": [{"id": 3165, "name": "Morellonomicon", "icon": null, "games": 29, "share": 61.7, "usual": 21.4}]}]}
+            """;
+        var handler = new StubHandler((_, _) => StubHandler.Json(HttpStatusCode.OK, Guide));
+        using var api = new AramTrackerApiService(BaseUrl, handler);
+
+        var guide = await api.GetChampionGuideAsync(null, 450, 99, CancellationToken.None);
+
+        Assert.Equal(["26.24", "26.23"], guide.PatchNames!);
+        var set = Assert.Single(guide.Sets!);
+        Assert.Equal((112, 53.6), (set.Core!.Games, set.Core.WinRate!.Value));
+        Assert.True(set.Places![0].Core);
+        Assert.Equal("Luden's Companion", set.Places[0].Options![1].Name);
+        Assert.Null(set.Places[0].Options![1].WinRate);
+        Assert.Equal(64.5, guide.Boots![0].Share);
+        Assert.Equal("boots", set.Places[1].Kind);
+        Assert.Equal([3006L, 3158L], set.Places[1].Also!);
+        Assert.Equal("Arcane Comet", set.Runes!.Perks![0].Name);
+        Assert.Equal(14.2, set.Augments![0].Items![0].Usual);
+        Assert.Equal("healing", guide.Situations![0].Key);
     }
 }

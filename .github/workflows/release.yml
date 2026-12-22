@@ -1,9 +1,12 @@
 name: Release
 
-# Builds every release from the tagged source, so anyone can see what they download. The exe is attested by GitHub
-# (gh attestation verify ARAMTrackerCompanion.exe -R ARAMTracker/Companion) and its SHA-256 is in the release notes.
-# The update signature is added afterwards on the maintainer's PC with release.ps1 -Tag, because the signing key
-# never goes on GitHub.
+# Builds every release from the tagged source, so anyone can see what was built from what. GitHub doesn't publish it:
+# the exe stays on this run as an artifact, and the website offers it once release.ps1 -Exe has added the update
+# signature on the maintainer's PC (the key never goes on GitHub). docs/releasing.md has the whole way.
+#
+# Windows code-signing is SignPath Foundation's, free for open source: once SignPath has taken the project, set the
+# repository variables SIGNPATH_ORGANIZATION_ID and SIGNPATH_PROJECT_SLUG and the secret SIGNPATH_API_TOKEN, and the
+# exe is signed before it's hashed and attested. Without them it's built unsigned, as before.
 
 on:
   push:
@@ -11,9 +14,10 @@ on:
       - 'v*'
 
 permissions:
-  contents: write
+  contents: read
   id-token: write
   attestations: write
+  actions: read
 
 jobs:
   release:
@@ -35,11 +39,51 @@ jobs:
             throw "The tag $env:GITHUB_REF_NAME doesn't match version $version in the project file."
           }
 
+      # The window's page has tests of its own (tests/web), which dotnet test runs with Node.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
       - name: Test
         run: dotnet test --configuration Release
 
       - name: Publish
         run: dotnet publish src/AramTrackerCompanion -p:PublishProfile=win-x64
+
+      # ---- Windows code-signing, once SignPath has taken the project
+
+      - name: Keep the unsigned exe for signing
+        id: unsigned
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned
+          path: publish/ARAMTrackerCompanion.exe
+          retention-days: 1
+
+      - name: Sign for Windows (SignPath)
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: release-signing
+          github-artifact-id: ${{ steps.unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Use the signed exe
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        shell: pwsh
+        run: |
+          $signed = Get-ChildItem signed -Recurse -Filter ARAMTrackerCompanion.exe | Select-Object -First 1
+          if (-not $signed -or (Get-AuthenticodeSignature $signed.FullName).Status -ne 'Valid') {
+            throw 'SignPath sent back no exe with a valid signature.'
+          }
+          Copy-Item $signed.FullName publish/ARAMTrackerCompanion.exe -Force
+
+      # ---- What the website offers
 
       - name: SHA-256
         id: hash
@@ -47,22 +91,21 @@ jobs:
         run: |
           $sha = (Get-FileHash publish/ARAMTrackerCompanion.exe -Algorithm SHA256).Hash.ToLowerInvariant()
           "sha256=$sha" >> $env:GITHUB_OUTPUT
+          "$sha  ARAMTrackerCompanion.exe" | Set-Content publish/SHA256.txt -Encoding ascii
+          $status = (Get-AuthenticodeSignature publish/ARAMTrackerCompanion.exe).Status
+          "### $env:GITHUB_REF_NAME`n`nSHA-256: ``$sha```n`nCode signature: $status`n`nNext: download the artifact, run ``.\release.ps1 -Exe`` with it, and upload both files on the website." >> $env:GITHUB_STEP_SUMMARY
 
       - name: Attest the build
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: publish/ARAMTrackerCompanion.exe
 
-      - name: Create release
-        uses: softprops/action-gh-release@v2
+      - name: Keep the exe on this run
+        uses: actions/upload-artifact@v4
         with:
-          files: publish/ARAMTrackerCompanion.exe
-          generate_release_notes: true
-          body: |
-            Built by GitHub Actions from this tag's source code.
-
-            **SHA-256** of `ARAMTrackerCompanion.exe`: `${{ steps.hash.outputs.sha256 }}`
-
-            Check that the file was built here: `gh attestation verify ARAMTrackerCompanion.exe -R ARAMTracker/Companion`
-
-            `release.json` holds the update signature. Companions from 1.2.0 only install a file whose signature and SHA-256 match it.
+          name: ARAMTrackerCompanion-${{ github.ref_name }}
+          path: |
+            publish/ARAMTrackerCompanion.exe
+            publish/SHA256.txt
+          retention-days: 90
+          if-no-files-found: error

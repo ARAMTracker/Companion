@@ -1,5 +1,7 @@
 using System.Net.WebSockets;
 using System.Text.Json;
+using AramTrackerCompanion.Api;
+using AramTrackerCompanion.Game;
 using AramTrackerCompanion.Lcu;
 using AramTrackerCompanion.Settings;
 
@@ -43,6 +45,8 @@ internal sealed class MatchTrackingService
     private readonly SettingsService _settings;
     private readonly Outbox _outbox;
     private readonly UploadService _uploads;
+    private readonly SkillOrderStore? _skillOrders;
+    private readonly PurchaseStore? _purchases;
     private readonly SemaphoreSlim _historyGate = new(1, 1);
     private readonly SemaphoreSlim _phaseGate = new(1, 1);
 
@@ -52,11 +56,16 @@ internal sealed class MatchTrackingService
     private (long GameId, long? QueueId)? _liveGame;
     private int _capturing;
 
-    public MatchTrackingService(SettingsService settings, Outbox outbox, UploadService uploads)
+    // How long a game that just ended waits for the client's challenges, which come a few seconds after it.
+    private static readonly TimeSpan ChallengesWait = TimeSpan.FromSeconds(20);
+
+    public MatchTrackingService(SettingsService settings, Outbox outbox, UploadService uploads, SkillOrderStore? skillOrders = null, PurchaseStore? purchases = null)
     {
         _settings = settings;
         _outbox = outbox;
         _uploads = uploads;
+        _skillOrders = skillOrders;
+        _purchases = purchases;
     }
 
     public event Action? StatusChanged;
@@ -68,7 +77,12 @@ internal sealed class MatchTrackingService
     public bool IsClientConnected => Status is LeagueClientStatus.Connected or LeagueClientStatus.InGame;
 
     // A game is being played or read, so this is no moment to restart.
-    public bool IsBusy => Status == LeagueClientStatus.InGame || Volatile.Read(ref _capturing) > 0;
+    public bool IsBusy => Status == LeagueClientStatus.InGame || Capturing > 0;
+
+    // Finished games that haven't reached the client's match history yet.
+    public int Capturing => Volatile.Read(ref _capturing);
+
+    private List<int> Queues => _settings.Read(s => s.AcceptedQueues.ToList());
 
     public void Start()
     {
@@ -225,6 +239,12 @@ internal sealed class MatchTrackingService
     {
         Log.Info("Gameflow phase", ("phase", phase));
 
+        // What the end-of-game screen knows about the player, to see what more could be sent.
+        if (phase == "EndOfGame" && await client.ReadAsync("lol-end-of-game/v1/eog-stats-block", cancellation) is { } block)
+        {
+            Log.Info("End-of-game stats", ("stats", ClientStats.EndOfGame(block)), ("players", ClientStats.Players(block)), ("snowballs", ClientStats.Snowballs(block)));
+        }
+
         if (InGamePhases.Contains(phase))
         {
             SetStatus(LeagueClientStatus.InGame);
@@ -241,13 +261,13 @@ internal sealed class MatchTrackingService
 
         _liveGame = null;
 
-        if (ended.QueueId is not null && ended.QueueId != MatchMapper.MayhemQueueId)
+        if (ended.QueueId is { } queueId && !Queues.Any(queue => queue == queueId))
         {
-            Log.Info("Game ended, not Mayhem", ("queueId", ended.QueueId));
+            Log.Info("Game ended in a mode that isn't sent", ("queueId", queueId));
             return;
         }
 
-        Log.Info("Mayhem game ended", ("gameId", ended.GameId));
+        Log.Info("Game ended", ("gameId", ended.GameId), ("queueId", ended.QueueId));
         _ = CaptureAsync(client, ended.GameId, cancellation);
         _ = RescanAfterAsync(client, AfterGameRescanDelay, cancellation);
     }
@@ -319,7 +339,7 @@ internal sealed class MatchTrackingService
             {
                 await Task.Delay(delay, cancellation);
 
-                if (await client.GetGameAsync(gameId, cancellation) is { } game && Handle(game))
+                if (await client.GetGameAsync(gameId, cancellation) is { } game && await HandleAsync(client, game, cancellation, justEnded: true))
                 {
                     return;
                 }
@@ -357,10 +377,11 @@ internal sealed class MatchTrackingService
             }
 
             var oldest = DateTimeOffset.UtcNow - MaxGameAge;
+            var queues = Queues;
 
             foreach (var summary in games.EnumerateArray().Reverse())
             {
-                if (!MatchMapper.IsMayhem(summary)
+                if (!MatchMapper.IsFrom(summary, queues)
                     || MatchMapper.MatchId(summary) is not { } matchId
                     || _settings.IsProcessed(matchId)
                     || !summary.TryGetProperty("gameId", out var gameIdElement)
@@ -374,7 +395,7 @@ internal sealed class MatchTrackingService
 
                 if (await client.GetGameAsync(gameId, cancellation) is { } game)
                 {
-                    Handle(game);
+                    await HandleAsync(client, game, cancellation);
                 }
             }
         }
@@ -384,9 +405,31 @@ internal sealed class MatchTrackingService
         }
     }
 
-    private bool Handle(JsonElement game)
+    // A game from the match history, with the client's timeline of it when it's one to send, and for Mayhem what its
+    // challenges say. A game that just ended waits a little for those, which come a few seconds after it.
+    private async Task<bool> HandleAsync(LeagueClientService client, JsonElement game, CancellationToken cancellation, bool justEnded = false)
     {
-        var result = MatchMapper.Map(game);
+        JsonElement? timeline = null;
+        Dictionary<string, JsonElement>? challenges = null;
+
+        if (MatchMapper.IsFrom(game, Queues) && MatchMapper.MatchId(game) is { } matchId && !_settings.IsProcessed(matchId) && MatchMapper.GameId(game) is { } gameId)
+        {
+            timeline = await client.GetTimelineAsync(gameId, cancellation);
+
+            if (game.TryGetProperty("queueId", out var queue) && queue.TryGetInt32(out var queueId) && queueId == Game.Queues.Mayhem)
+            {
+                var me = await client.GetCurrentSummonerAsync(cancellation) is { ValueKind: JsonValueKind.Object } summoner
+                    && summoner.TryGetProperty("puuid", out var puuid) ? puuid.GetString() : null;
+                challenges = await ClientChallenges.FetchAsync(client.ReadAsync, gameId, me, MatchMapper.Puuids(game).Values, justEnded ? ChallengesWait : TimeSpan.Zero, cancellation);
+            }
+        }
+
+        return Handle(game, timeline, challenges);
+    }
+
+    private bool Handle(JsonElement game, JsonElement? timeline = null, IReadOnlyDictionary<string, JsonElement>? challenges = null)
+    {
+        var result = MatchMapper.Map(game, Queues);
         var matchId = MatchMapper.MatchId(game);
 
         switch (result.Outcome)
@@ -395,13 +438,34 @@ internal sealed class MatchTrackingService
                 return true;
 
             case MapOutcome.Mapped:
+                // Every player's skill order and purchases from the client's timeline, when it has one.
+                Log.Info("Timeline", ("matchId", result.Match!.MatchId), ("found", ClientTimeline.Apply(result.Match!, timeline, game)));
+                // And what numbers the match history has, to see what more could be sent.
+                Log.Info("Match history stats", ("matchId", result.Match!.MatchId), ("keys", ClientStats.Keys(game)), ("snowballs", ClientStats.Snowballs(game)));
+
+                // Else the player's own skill order, when the game was followed from its start.
+                if (MatchMapper.GameId(game) is { } gameId && _skillOrders?.Find(gameId) is { } kept
+                    && result.Match!.Participants.FirstOrDefault(p => p.Puuid == kept.Puuid) is { Skills: null } mine)
+                {
+                    mine.Skills = kept.Order;
+                }
+
+                // In Mayhem, whose timeline has no purchases: everyone's, followed in the game. And snowballs and
+                // skillshots from the client's challenges.
+                if (result.Match!.QueueId == Game.Queues.Mayhem)
+                {
+                    var bought = MatchMapper.GameId(game) is { } played && _purchases is not null ? _purchases.FillInto(played, result.Match!) : 0;
+                    var counted = challenges is null ? 0 : ClientChallenges.Apply(result.Match!, challenges);
+                    Log.Info("Mayhem extras", ("matchId", result.Match!.MatchId), ("purchasesFor", bought), ("challengesFor", counted), ("challengesAnswered", challenges?.Count ?? 0));
+                }
+
                 _outbox.Add(result.Match!);
                 _settings.MarkProcessed(result.Match!.MatchId, tracked: true);
                 Log.Info("Match queued", ("matchId", result.Match.MatchId), ("players", result.Match.Participants.Count));
                 _uploads.Wake();
                 return true;
 
-            case MapOutcome.NotMayhem:
+            case MapOutcome.NotTracked:
                 return true;
 
             case MapOutcome.Unusable:

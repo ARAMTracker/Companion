@@ -34,6 +34,20 @@ internal sealed class AramTrackerApiService : IDisposable
     public Task<PairResponse> PairAsync(string code, string installationName, CancellationToken cancellation) =>
         SendAsync<PairResponse>(HttpMethod.Post, "pair", null, new PairRequest(code, installationName, AppInfo.Version), cancellation);
 
+    // What anyone can see on the website (champions, builds, items, augments) is asked without a token before the
+    // companion is connected.
+    public Task<ConnectStarted> StartConnectAsync(string installationName, string? riotId, CancellationToken cancellation) =>
+        SendAsync<ConnectStarted>(HttpMethod.Post, "connect", null, new ConnectRequest(installationName, riotId), cancellation);
+
+    public Task<ConnectAnswer> PollConnectAsync(string secret, CancellationToken cancellation) =>
+        SendAsync<ConnectAnswer>(HttpMethod.Post, "connect/poll", null, new ConnectPollRequest(secret), cancellation);
+
+    // Stopped waiting (Cancel), so the page stops offering to connect this companion.
+    public async Task CancelConnectAsync(string secret, CancellationToken cancellation)
+    {
+        using var response = await SendAsync(HttpMethod.Post, "connect/cancel", null, new ConnectPollRequest(secret), cancellation);
+    }
+
     public Task<MeResponse> GetMeAsync(string token, CancellationToken cancellation) =>
         SendAsync<MeResponse>(HttpMethod.Get, "me", token, null, cancellation);
 
@@ -48,8 +62,82 @@ internal sealed class AramTrackerApiService : IDisposable
     public Task<HeartbeatResponse> HeartbeatAsync(string token, HeartbeatRequest status, CancellationToken cancellation) =>
         SendAsync<HeartbeatResponse>(HttpMethod.Post, "heartbeat", token, status, cancellation);
 
+    public async Task PresenceAsync(string token, PresenceRequest request, CancellationToken cancellation)
+    {
+        using var response = await SendAsync(HttpMethod.Post, "presence", token, request, cancellation);
+    }
+
     public Task<ReleaseResponse> GetReleaseAsync(CancellationToken cancellation) =>
         SendAsync<ReleaseResponse>(HttpMethod.Get, "release", null, null, cancellation);
+
+    public Task<ChampionTableResponse> GetChampionsAsync(string? token, int queueId, CancellationToken cancellation) =>
+        SendAsync<ChampionTableResponse>(HttpMethod.Get, $"champions?queue={queueId}", token, null, cancellation);
+
+    public Task<ChampionGuideResponse> GetChampionGuideAsync(string? token, int queueId, int championId, CancellationToken cancellation) =>
+        SendAsync<ChampionGuideResponse>(HttpMethod.Get, $"champions/{championId}?queue={queueId}", token, null, cancellation);
+
+    public Task<AugmentsResponse> GetAugmentsAsync(string? token, int queueId, CancellationToken cancellation) =>
+        SendAsync<AugmentsResponse>(HttpMethod.Get, $"augments?queue={queueId}", token, null, cancellation);
+
+    public Task<ItemCatalogResponse> GetItemsAsync(string? token, int queueId, CancellationToken cancellation) =>
+        SendAsync<ItemCatalogResponse>(HttpMethod.Get, $"items?queue={queueId}", token, null, cancellation);
+
+    public Task<MyChampionsResponse> GetMyChampionsAsync(string token, int queueId, CancellationToken cancellation) =>
+        SendAsync<MyChampionsResponse>(HttpMethod.Get, $"me/champions?queue={queueId}", token, null, cancellation);
+
+    public Task<ScoutResponse> ScoutAsync(string token, ScoutRequest request, CancellationToken cancellation) =>
+        SendAsync<ScoutResponse>(HttpMethod.Post, "scout", token, request, cancellation);
+
+    public Task<ProgressResponse> GetProgressAsync(string token, int queueId, string? riotId, CancellationToken cancellation) =>
+        SendAsync<ProgressResponse>(HttpMethod.Get, $"me/progress?queue={queueId}{RiotIdQuery(riotId)}", token, null, cancellation);
+
+    public Task<GameEarnedResponse> GetGameEarnedAsync(string token, string matchId, string? riotId, CancellationToken cancellation) =>
+        SendAsync<GameEarnedResponse>(HttpMethod.Get, $"me/games/{Uri.EscapeDataString(matchId)}?{RiotIdQuery(riotId).TrimStart('&')}", token, null, cancellation);
+
+    public Task<NowResponse> GetNowAsync(string token, int queueId, string? riotId, CancellationToken cancellation) =>
+        SendAsync<NowResponse>(HttpMethod.Get, $"me/now?queue={queueId}{RiotIdQuery(riotId)}", token, null, cancellation);
+
+    public Task<SiteGamesResponse> GetMyGamesAsync(string token, int queueId, string? riotId, CancellationToken cancellation) =>
+        SendAsync<SiteGamesResponse>(HttpMethod.Get, $"me/games?queue={queueId}{RiotIdQuery(riotId)}", token, null, cancellation);
+
+    // The latest few on one champion, however long ago. A website from before it gives the latest games instead.
+    public Task<SiteGamesResponse> GetMyChampionGamesAsync(string token, int queueId, string? riotId, int championId, CancellationToken cancellation) =>
+        SendAsync<SiteGamesResponse>(HttpMethod.Get, $"me/games?queue={queueId}&champion={championId}{RiotIdQuery(riotId)}", token, null, cancellation);
+
+    public Task<MyAugmentsResponse> GetMyAugmentsAsync(string token, int queueId, string? riotId, CancellationToken cancellation) =>
+        SendAsync<MyAugmentsResponse>(HttpMethod.Get, $"me/augments?queue={queueId}{RiotIdQuery(riotId)}", token, null, cancellation);
+
+    public Task<EveningsResponse> GetEveningsAsync(string token, int queueId, string? riotId, CancellationToken cancellation) =>
+        SendAsync<EveningsResponse>(HttpMethod.Get, $"me/evenings?queue={queueId}{RiotIdQuery(riotId)}", token, null, cancellation);
+
+    public Task<LiveAchievementsResponse> GetLiveAchievementsAsync(string token, int queueId, string? riotId, CancellationToken cancellation) =>
+        SendAsync<LiveAchievementsResponse>(HttpMethod.Get, $"me/achievements?queue={queueId}{RiotIdQuery(riotId)}", token, null, cancellation);
+
+    public Task<PicksResponse> GetPicksAsync(string token, int queueId, string? riotId, CancellationToken cancellation) =>
+        SendAsync<PicksResponse>(HttpMethod.Get, $"me/picks?queue={queueId}{RiotIdQuery(riotId)}", token, null, cancellation);
+
+    public Task<RaceResponse> GetRaceAsync(string token, int queueId, string scope, string? riotId, CancellationToken cancellation) =>
+        SendAsync<RaceResponse>(HttpMethod.Get, $"me/race?queue={queueId}&scope={scope}{RiotIdQuery(riotId)}", token, null, cancellation);
+
+    public Task<FriendsResponse> GetFriendsAsync(string token, int queueId, CancellationToken cancellation) =>
+        SendAsync<FriendsResponse>(HttpMethod.Get, $"me/friends?queue={queueId}", token, null, cancellation);
+
+    public Task<AccountsResponse> GetAccountsAsync(string token, int queueId, CancellationToken cancellation) =>
+        SendAsync<AccountsResponse>(HttpMethod.Get, $"me/accounts?queue={queueId}", token, null, cancellation);
+
+    private static string RiotIdQuery(string? riotId) => string.IsNullOrEmpty(riotId) ? "" : "&riot_id=" + Uri.EscapeDataString(riotId);
+
+    // The website's address, for links the app opens: the same host the API is on.
+    public Uri Website => new(_baseUri, "/");
+
+    public Task<EventResponse> GetEventAsync(string token, int queueId, string? riotId, CancellationToken cancellation) =>
+        SendAsync<EventResponse>(HttpMethod.Get, $"me/event?queue={queueId}" + (riotId is null ? "" : $"&riot_id={Uri.EscapeDataString(riotId)}"), token, null, cancellation);
+
+    public Task<LobbyResponse> GetLobbyAsync(string token, LobbyRequest lobby, CancellationToken cancellation) =>
+        SendAsync<LobbyResponse>(HttpMethod.Post, "lobby", token, lobby, cancellation);
+
+    public Task<ProblemResponse> ReportProblemAsync(string token, ProblemRequest problem, CancellationToken cancellation) =>
+        SendAsync<ProblemResponse>(HttpMethod.Post, "problems", token, problem, cancellation);
 
     public void Dispose() => _http.Dispose();
 

@@ -1,0 +1,48 @@
+/* The practice client's own layout, on top of app.css. It's as wide as League's client, which is 16 by 9. */
+
+.client { position: relative; isolation: isolate; height: 100%; overflow: hidden; box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16); }
+.client .scene { animation: arrive 0.6s; }
+.client .scene .art { object-position: 50% 18%; }
+.client .shade { background: linear-gradient(to top, var(--page) 8%, rgb(9 9 11 / 0.35) 60%, rgb(9 9 11 / 0.7)), linear-gradient(to right, rgb(9 9 11 / 0.8), transparent 70%); }
+.client.lost .scene .art { filter: grayscale(0.8) brightness(0.8); }
+.client.at-InProgress .scene .art { filter: saturate(0.6) brightness(0.6); }
+.client .top { gap: 14px; padding-inline-start: 22px; }
+.client .top::before { display: none; }
+.client .tabs.small { background: rgb(0 0 0 / 0.45); }
+.client .stepper { margin: 0; padding: 3px 4px 3px 14px; border: 0; border-radius: 99px; background: rgb(0 0 0 / 0.45); }
+.client .stepper small { margin-inline-end: 6px; color: var(--soft); }
+.client .stepper button { display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; color: var(--soft); }
+.client .stepper button:hover { color: #fff; background: rgb(255 255 255 / 0.12); }
+.client .stepper b { min-width: 46px; }
+/* Augment cards, as the game shows them: pressing one takes it. */
+.cards { position: absolute; inset: 70px 44px 100px; display: flex; align-items: center; justify-content: center; gap: 4%; }
+.card-pick { --rare: #d4d4d8; display: grid; justify-items: center; align-content: start; gap: 10px; width: 24%; aspect-ratio: 0.62; padding: 9% 20px 20px; border-radius: 22px; background: linear-gradient(#0b1d22, #071417 60%); box-shadow: inset 0 0 0 6px color-mix(in oklab, var(--rare) 70%, transparent), 0 20px 60px rgb(0 0 0 / 0.6); text-align: center; transition: transform 0.2s var(--glide); }
+.card-pick:hover { transform: translateY(-6px); }
+.card-pick img, .card-pick i { width: 42%; aspect-ratio: 1; margin-bottom: 8px; }
+.card-pick i { border-radius: 50%; background: radial-gradient(color-mix(in oklab, var(--rare) 40%, transparent), transparent 70%); }
+.card-pick b { font-size: clamp(16px, 1.8vw, 24px); letter-spacing: -0.01em; color: #fff; }
+.card-pick small { padding: 2px 10px; border-radius: 99px; font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em; color: #0a0a0a; background: color-mix(in oklab, var(--rare) 75%, #000); }
+.card-pick span { font-size: clamp(12px, 1.05vw, 14px); line-height: 1.4; color: #c4ccd2; }
+.card-pick.prismatic { --rare: #c4b5fd; }
+.card-pick.gold { --rare: #eec76b; }
+.middle { position: absolute; left: 44px; bottom: 116px; max-width: 62%; display: grid; justify-items: start; gap: 14px; }
+.middle h1 { font-size: clamp(56px, 8.4vw, 118px); letter-spacing: -0.065em; text-shadow: 0 4px 50px rgb(0 0 0 / 0.5); font-variant-numeric: tabular-nums; }
+.middle .tabs { background: rgb(0 0 0 / 0.5); }
+.middle .actions { margin-top: 6px; }
+.bench { display: flex; gap: 8px; }
+.bench .tile { width: clamp(84px, 8.6vw, 116px); aspect-ratio: 0.72; }
+.allies { position: absolute; right: 44px; top: 76px; bottom: 116px; display: grid; gap: 8px; width: 23%; }
+.allies span { position: relative; isolation: isolate; display: flex; align-items: end; padding: 10px 14px; border-radius: 18px; overflow: hidden; }
+.allies .portrait { position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; object-fit: cover; object-position: 50% 14%; transform: scale(1.1); filter: brightness(0.7); }
+.client .timer { top: 74px; right: auto; left: 44px; }
+.client footer { position: absolute; inset: auto 0 0; display: flex; align-items: center; justify-content: space-between; gap: 20px; height: 84px; padding: 0 44px; }
+.client nav { display: flex; gap: 6px; }
+.client nav button { position: relative; display: flex; align-items: center; gap: 10px; padding: 12px 18px 12px 14px; border-radius: 99px; font-weight: 600; color: var(--soft); }
+.client nav button:hover { color: #fff; background: rgb(255 255 255 / 0.08); }
+.client nav i { width: 9px; height: 9px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px currentColor; }
+.client nav .done i { background: currentColor; }
+.client nav .on { background: #fff; color: #09090b; }
+.client nav .on i { background: #09090b; }
+.client .setting { border: 0; padding: 0; gap: 16px; }
+@media (max-width: 1100px) { .client .setting small, .client .stepper small { display: none; } .client .stepper { padding-inline-start: 4px; } }
+@media (max-width: 1400px) { .client .top .quiet { display: none; } }

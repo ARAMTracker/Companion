@@ -3,11 +3,12 @@ using System.Text;
 
 namespace AramTrackerCompanion.Settings;
 
-internal sealed class TokenStore(string directory)
+// A secret kept in a file only this Windows account can read: the ARAM Tracker login.
+internal sealed class TokenStore(string directory, string file = "token.bin", string purpose = "ARAMTrackerCompanion.Token.v1")
 {
-    private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("ARAMTrackerCompanion.Token.v1");
+    private readonly byte[] _entropy = Encoding.UTF8.GetBytes(purpose);
 
-    private readonly string _path = Path.Combine(directory, "token.bin");
+    private readonly string _path = Path.Combine(directory, file);
 
     public string? Load()
     {
@@ -18,19 +19,19 @@ internal sealed class TokenStore(string directory)
                 return null;
             }
 
-            var plain = ProtectedData.Unprotect(File.ReadAllBytes(_path), Entropy, DataProtectionScope.CurrentUser);
+            var plain = ProtectedData.Unprotect(File.ReadAllBytes(_path), _entropy, DataProtectionScope.CurrentUser);
             return Encoding.UTF8.GetString(plain);
         }
         catch (Exception exception) when (exception is CryptographicException or IOException or UnauthorizedAccessException)
         {
-            Log.Error("Stored token could not be read", exception);
+            Log.Error("A stored secret could not be read", exception, ("file", file));
             return null;
         }
     }
 
     public void Save(string token)
     {
-        var cipher = ProtectedData.Protect(Encoding.UTF8.GetBytes(token), Entropy, DataProtectionScope.CurrentUser);
+        var cipher = ProtectedData.Protect(Encoding.UTF8.GetBytes(token), _entropy, DataProtectionScope.CurrentUser);
         AtomicFile.WriteAllBytes(_path, cipher);
     }
 
@@ -42,7 +43,7 @@ internal sealed class TokenStore(string directory)
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
-            Log.Error("Stored token could not be deleted", exception);
+            Log.Error("A stored secret could not be deleted", exception, ("file", file));
         }
     }
 }

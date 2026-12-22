@@ -5,7 +5,7 @@ using AramTrackerCompanion.Api;
 namespace AramTrackerCompanion.Updates;
 
 // Every release is signed on the owner's PC with an ECDSA P-256 key. Only its public half is here, so nobody who
-// takes over the website or the GitHub account can make the companion run a file of theirs.
+// takes over the website can make the companion run a file of theirs.
 internal static class UpdateVerifier
 {
     public const string PublicKey = """
@@ -15,12 +15,10 @@ internal static class UpdateVerifier
         -----END PUBLIC KEY-----
         """;
 
+    // Releases are offered from the website's own address, and from nowhere else (GitHub's releases were, until 2.0.0).
     public static readonly IReadOnlySet<string> AllowedHosts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "aramtracker.com",
-        "github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
     };
 
     // The signed text: the version and the file's SHA-256, so neither can be swapped on its own.
